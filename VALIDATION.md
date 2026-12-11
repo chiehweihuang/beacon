@@ -572,7 +572,7 @@ not, and no automated tool decides it either).
 | 1.2.3 | Audio Description or Media Alternative (Prerecorded) | A | YES | NONE | — | `<track kind="descriptions">` is a checkable structural artifact (escape-hatch rule); no detector implemented |
 | 1.2.4 | Captions (Live) | AA | NO | NONE | — | no detector |
 | 1.2.5 | Audio Description (Prerecorded) | AA | YES | NONE | — | `<track kind="descriptions">` is the identical artifact to 1.2.2's caption-track check; no detector implemented |
-| 1.3.1 | Info and Relationships | A | YES | **PARTIAL** | `main-landmark-missing`; `heading-level-skipped`; `list-non-li-child`; `pdf-untagged`; `pdf-marked-false`; `pdf-encrypt-blocks-at`; `pdf-encrypt-a11y-bit-cleared` | table header/scope association, fieldset/legend grouping, aria-owns/describedby validity, reading-order mismatches, definition lists |
+| 1.3.1 | Info and Relationships | A | YES | **PARTIAL** | `main-landmark-missing`; `heading-level-skipped`; `list-non-li-child`; `list-item-orphan`; `pdf-untagged`; `pdf-marked-false`; `pdf-encrypt-blocks-at`; `pdf-encrypt-a11y-bit-cleared` | table header/scope association, fieldset/legend grouping, aria-owns/describedby validity, reading-order mismatches, definition lists |
 | 1.3.2 | Meaningful Sequence | A | YES | NONE | — | no DOM-order-vs-visual-order comparison exists in either script |
 | 1.3.3 | Sensory Characteristics | A | NO | NONE | — | no detector |
 | 1.3.4 | Orientation | AA | YES | NONE | — | no detector |

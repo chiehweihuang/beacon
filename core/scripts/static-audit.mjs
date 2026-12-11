@@ -13,7 +13,7 @@ import { detectAuthBarriers, detectAuthBarriersInSource } from './auth-detect.mj
 import { assessPdf } from './pdf-detect.mjs';
 import { detectQualityFlags } from './quality-detect.mjs';
 import { parseColor, relLuminance, contrastRatio } from './tier2-audit.mjs';
-import { attrState, parseStartTag, lazyBlocks, replaceBlocks, tagMatchAll } from './attr-scan.mjs';
+import { attrState, parseStartTag, lazyBlocks, replaceBlocks, tagMatchAll, scanTags, commentEnd } from './attr-scan.mjs';
 import { normalizeReaderEvidence } from './reader-task-audit.mjs';
 import { legalExposureFor } from './jurisdictions.mjs';
 
@@ -84,7 +84,7 @@ const SEV_REPEAT_CAP = 3;
 // => identical machine layer". Bump DETECTOR_VERSION when detection/scoring LOGIC changes;
 // the ruleset hash auto-changes when the scoring CONTRACT (weights/matrix/formula) changes.
 // External engine provenance is carried separately in audit.axe / audit.tier2.
-const DETECTOR_VERSION = 'beacon-static-audit@19';
+const DETECTOR_VERSION = 'beacon-static-audit@20';
 
 // A category with 1-2 total machine checks is a coin-flip denominator (a single fail
 // reads identically to a six-check 100) — too thin to trust alone, but no longer a reason
@@ -290,7 +290,8 @@ function isHiddenAttrs(attrs) {
   const parsed = parseStartTag(`<x ${attrs}>`);
   if (parsed.has('hidden')) return true;
   if ((parsed.get('aria-hidden') || '').toLowerCase() === 'true') return true;
-  return /display\s*:\s*none|visibility\s*:\s*hidden/i.test(parsed.get('style') || '');
+  // Property names only: `backface-visibility:hidden` (card-flip faces) is not `visibility:hidden`.
+  return /(?<![\w-])display\s*:\s*none|(?<![\w-])visibility\s*:\s*hidden/i.test(parsed.get('style') || '');
 }
 
 // `some range in ranges contains i`, the predicate every detector runs once per match. A
@@ -957,8 +958,7 @@ function scanMaskedRanges(text) {
     const bodyStart = m.index + m[0].length;
     let end;
     if (kind === 'comment') {
-      const close = text.indexOf('-->', bodyStart);
-      end = close === -1 ? text.length : close + 3;
+      end = commentEnd(text, m.index); // `<!-->`, `<!--->` and `--!>` end a comment too
     } else {
       const closeRe = new RegExp(`<\\/${kind}\\s*>`, 'gi');
       closeRe.lastIndex = bodyStart;
@@ -1200,10 +1200,36 @@ function scanFile(file, root, stats, findings) {
         code_before: snippetAt(text, m.index || 0, m[0].length),
       });
     }
+    // An alt that is just the image's own file name ("logo@2x.png") says nothing about the
+    // image (WCAG technique F30). Same key as a missing alt: both are 1.1.1 alt-text failures.
+    const filenameAltImgs = new Set(); // img offsets reported here: no review twin, no alt pass
+    for (const m of tagText.matchAll(/<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi)) {
+      if (!visible(m.index || 0)) continue;
+      const a = parseStartTag(m[0]);
+      const alt = decodeCommonEntities(a.get('alt') || '').trim().toLowerCase();
+      const src = a.get('src') || '';
+      if (!alt || !src || /^data:/i.test(src)) continue;
+      let file = src.split(/[?#]/)[0].split('/').pop();
+      try { file = decodeURIComponent(file); } catch { /* keep the raw segment */ }
+      if (!/\.[a-z0-9]{2,5}$/i.test(alt) || alt !== file.trim().toLowerCase()) continue;
+      filenameAltImgs.add(m.index || 0);
+      addFinding(findings, stats, {
+        key: 'image-alt-missing',
+        category: 'screenreader',
+        severity: 'warning',
+        wcag: 'WCAG 2.2: 1.1.1 Non-text Content',
+        title: 'Image alt text is only its file name',
+        affected_users: 'Blind and low-vision users using screen readers',
+        location: `${rel}:${lineOf(text, m.index || 0)}`,
+        description: 'The alt text repeats the image file name, which tells a screen-reader user nothing about the image.',
+        fix: 'Describe the image purpose in the alt text, or use alt="" if it is purely decorative.',
+        code_before: snippetAt(text, m.index || 0, m[0].length),
+      });
+    }
     // Images that DO carry alt are verified passes — they give the category its base.
     // Whitespace-anchored so data-alt= is not counted; alt="" stays a pass (correct
     // decorative markup is evidence).
-    for (const m of tagMatchAll(text, /<img\b/gi, /<img\b[^>]*\salt\s*=/iy)) if (visible(m.index || 0)) addCheck(stats, 'screenreader', 'pass');
+    for (const m of tagMatchAll(text, /<img\b/gi, /<img\b[^>]*\salt\s*=/iy)) if (visible(m.index || 0) && !filenameAltImgs.has(m.index || 0)) addCheck(stats, 'screenreader', 'pass');
 
     // Frames need an accessible name (axe frame-title): statically detectable, and the
     // 2026-07-05 benchmark showed Lighthouse catching real instances Beacon had no rule
@@ -1254,6 +1280,7 @@ function scanFile(file, root, stats, findings) {
       }
       return window; // no matching close within the window — use what we scanned
     };
+    const flaggedLists = new Set(); // list start offsets already reported by the first-child check
     for (const m of tagText.matchAll(/<(ul|ol)\b([^>]*)>/gi)) {
       if (!visible(m.index)) continue; // scripted string or hidden subtree
       if (/\brole\s*=/.test(m[2]) || /\saria-hidden\s*=\s*["']true/i.test(m[2])) continue; // author-controlled ARIA / hidden from a11y tree
@@ -1266,6 +1293,7 @@ function scanFile(file, root, stats, findings) {
       const lc = cm[1].toLowerCase();
       if (lc === 'li' || lc === 'script' || lc === 'template') continue;
       if (/^[A-Z]/.test(cm[1])) continue; // framework component, not a literal element
+      flaggedLists.add(m.index);
       addFinding(findings, stats, {
         key: 'list-non-li-child',
         category: 'screenreader',
@@ -1281,7 +1309,191 @@ function scanFile(file, root, stats, findings) {
       });
     }
 
+    // Accessible-name helpers (recall round 1, 2026-11-15). Per the accname computation,
+    // content that is hidden from the a11y tree (aria-hidden, hidden, display:none, and
+    // masked script/style/comment bodies) contributes no name, so name evidence is read from
+    // the body with those ranges cut out.
+    const blind = [...masked, ...hiddenRanges].sort((a, b) => a[0] - b[0]);
+    const blindMaxEnd = [];
+    for (const [, e] of blind) blindMaxEnd.push(Math.max(e, blindMaxEnd.length ? blindMaxEnd[blindMaxEnd.length - 1] : -Infinity));
+    const visibleSlice = (start, end) => {
+      let lo = 0, hi = blind.length; // first range whose running max end passes `start`
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (blindMaxEnd[mid] > start) hi = mid; else lo = mid + 1; }
+      let out = '', pos = start;
+      for (let i = lo; i < blind.length && blind[i][0] < end; i++) {
+        if (blind[i][0] > pos) out += text.slice(pos, blind[i][0]);
+        pos = Math.max(pos, blind[i][1]);
+      }
+      return pos < end ? out + text.slice(pos, end) : out;
+    };
+    const NAME_ATTRS = ['aria-label', 'aria-labelledby', 'title'];
+    const ownName = (startTag) => {
+      const a = typeof startTag === 'string' ? parseStartTag(startTag) : startTag; // tag text or an attribute Map
+      return NAME_ATTRS.some((n) => (a.get(n) || '').trim() !== '');
+    };
+    // `vis` is an element body with hidden ranges already removed. An <img> with no or empty
+    // alt contributes no name (a non-empty title/aria-label on it is caught by the first test).
+    const bodyHasName = (vis) => {
+      if (/\s(?:aria-label|aria-labelledby|title)\s*=\s*["'][^"']/.test(vis)) return true;
+      for (const { rawTag, attrs, close } of scanTags(vis)) {
+        if (!close && rawTag.toLowerCase() === 'img' && (attrs.get('alt') || '').trim()) return true;
+      }
+      const svgTitle = vis.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+      if (svgTitle && svgTitle[1].trim().length > 0) return true;
+      return decodeCommonEntities(vis.replace(/<[^>]*>/g, '')).trim().length > 0;
+    };
+
+    // One structural pass (open/close stack) for three generic rules the single-tag scans
+    // cannot see: an <li> whose parent is not ul/ol/menu (axe listitem), a list whose direct
+    // child is anything but li/script/template or carries a non-listitem role (axe list; the
+    // first-child check above only sees the first one), and role=button / role=link on a
+    // non-native element (accname applies to the role, not the tag).
+    // Conservative on purpose: a parent that is a custom element, PascalCase component,
+    // <template>, or carries any role is not judged, and a role element that never closes is
+    // skipped.
+    {
+      const stack = [];
+      const lists = [];
+      const roleEls = [];
+      // HTML "special" category (tree-construction rules), the stop set for li/close-tag walks.
+      const SPECIAL = new Set('address applet area article aside base basefont bgsound blockquote body br button caption center col colgroup dd details dir div dl dt embed fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html iframe img input keygen li link listing main marquee menu meta nav noembed noframes noscript object ol p param plaintext pre script search section select source style summary table tbody td template textarea tfoot th thead title tr track ul wbr xmp'.split(' '));
+      const SCOPE = new Set(['applet', 'caption', 'html', 'table', 'td', 'th', 'marquee', 'object', 'template']);
+      const CLOSE_SCOPED = new Set('address article aside blockquote button center details dialog dir div dl fieldset figcaption figure footer header hgroup listing main menu nav ol pre search section summary ul'.split(' '));
+      const P_CLOSERS = new Set('address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p pre search section summary table ul'.split(' '));
+      const TABLE_END = new Set(['td', 'th', 'tr', 'tbody', 'thead', 'tfoot', 'caption', 'table', 'colgroup']);
+      const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+      const FORMATTING = new Set('a b big code em font i nobr s small strike strong tt u'.split(' '));
+      // index of the nearest open `match` element before a scope boundary, else -1
+      const inScope = (match, extra) => {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (match(stack[i].tag)) return i;
+          if (SCOPE.has(stack[i].tag) || (extra && extra.has(stack[i].tag))) return -1;
+        }
+        return -1;
+      };
+      const open = new Map(); // tag -> open count, so foreign/template checks are O(1)
+      const popTo = (i, at) => { for (const rec of stack.splice(i)) pop(rec, at); };
+      const pop = (rec, closeAt) => {
+        open.set(rec.tag, open.get(rec.tag) - 1);
+        if (rec.role) roleEls.push({ ...rec, bodyEnd: closeAt });
+      };
+      const BTN = new Set(['button']), LI_SCOPE = new Set(['ol', 'ul']);
+      for (const tok of scanTags(text, [...masked].sort((x, y) => x[0] - y[0]))) {
+        const { index, end, close, rawTag, attrs, selfClosing } = tok;
+        const tag = rawTag.toLowerCase();
+        if (tag === 'script' || tag === 'style') continue;
+        if (close) {
+          // end-tag handling per the HTML tree-construction rules ("in scope" / "special" walks).
+          // A tag with no open element of that name is stray and costs O(1).
+          const isHeading = /^h[1-6]$/.test(tag);
+          if (isHeading ? !HEADINGS.some((h) => open.get(h) > 0) : !(open.get(tag) > 0)) continue;
+          if (TABLE_END.has(tag)) {
+            // table scope: boundaries are html, table and template; the element itself may be the table
+            for (let i = stack.length - 1; i >= 0; i--) {
+              if (stack[i].tag === tag) { popTo(i, index); break; }
+              if (stack[i].tag === 'html' || stack[i].tag === 'template' || (stack[i].tag === 'table' && tag !== 'table')) break;
+            }
+          }
+          else if (tag === 'template') { const i = stack.findLastIndex((r) => r.tag === 'template'); if (i >= 0) popTo(i, index); }
+          else if (CLOSE_SCOPED.has(tag)) { const i = inScope((t) => t === tag); if (i >= 0) popTo(i, index); }
+          else if (tag === 'li') { const i = inScope((t) => t === 'li', LI_SCOPE); if (i >= 0) popTo(i, index); }
+          else if (tag === 'p') { const i = inScope((t) => t === 'p', BTN); if (i >= 0) popTo(i, index); }
+          else if (isHeading) { const i = inScope((t) => /^h[1-6]$/.test(t)); if (i >= 0) popTo(i, index); }
+          else if (tag === 'dd' || tag === 'dt' || tag === 'form') { const i = inScope((t) => t === tag); if (i >= 0) popTo(i, index); }
+          else if (FORMATTING.has(tag)) { for (let i = stack.length - 1; i >= 0; i--) if (stack[i].tag === tag) { popTo(i, index); break; } }
+          else {
+            for (let i = stack.length - 1; i >= 0; i--) {
+              if (stack[i].tag === tag) { popTo(i, index); break; }
+              if (SPECIAL.has(stack[i].tag)) break; // a special element blocks "any other end tag"
+            }
+          }
+          continue;
+        }
+        const shown = visible(index);
+        const roles = (attrs.get('role') || '').toLowerCase().split(/\s+/).filter(Boolean);
+        if (tag === 'li' && open.get('li') > 0) { // no open li: nothing to close, no walk
+          // HTML "li start tag": close the nearest open li, walking up through anything except a
+          // special element other than address, div and p (nav, section, ul... stop the walk).
+          for (let i = stack.length - 1; i >= 0; i--) {
+            const t = stack[i].tag;
+            if (t === 'li') { popTo(i, index); break; }
+            if (SPECIAL.has(t) && t !== 'address' && t !== 'div' && t !== 'p') break;
+          }
+        }
+        if (P_CLOSERS.has(tag) && open.get('p') > 0) { const i = inScope((t) => t === 'p', BTN); if (i >= 0) popTo(i, index); }
+        const parent = stack[stack.length - 1];
+        if (shown && parent) {
+          if (tag === 'li' && !/^(?:ul|ol|menu|dir)$/.test(parent.tag) && !parent.roles.length && !parent.raw.includes('-')
+            && !/^[A-Z]/.test(parent.raw) && parent.tag !== 'template' && !(open.get('template') > 0)) {
+            addFinding(findings, stats, {
+              key: 'list-item-orphan',
+              category: 'screenreader',
+              severity: 'warning',
+              wcag: 'WCAG 2.2: 1.3.1 Info and Relationships',
+              level: 'A',
+              title: 'List item is not inside a list',
+              affected_users: 'Screen-reader users navigating by list semantics',
+              location: `${rel}:${lineOf(text, index)}`,
+              description: `An <li> has <${parent.tag}> as its parent instead of <ul>, <ol>, or <menu>, so assistive technology may miss its position in the list.`,
+              fix: 'Wrap the <li> elements in a <ul> or <ol>, or give the container role="list".',
+              code_before: snippetAt(text, index, end - index),
+            });
+          }
+          if (parent.list && !/^[A-Z]/.test(rawTag)) {
+            const okTag = tag === 'li' || tag === 'script' || tag === 'template';
+            const okRole = roles.length ? roles.includes('listitem') : okTag;
+            if (!okRole && !parent.list.bad) parent.list.bad = roles.length ? `<${tag}> with role="${roles.join(' ')}"` : `<${tag}>`;
+          }
+        }
+        // `/>` only self-closes void and foreign (svg/math) elements; on other HTML tags it is ignored.
+        const foreign = tag === 'svg' || tag === 'math' || open.get('svg') > 0 || open.get('math') > 0;
+        if (VOID_TAGS.has(tag) || (selfClosing && foreign)) continue;
+        const rec = { tag, raw: rawTag, roles, index, startLen: end - index, attrs, list: null, role: null };
+        if ((tag === 'ul' || tag === 'ol') && shown && !roles.length) {
+          rec.list = { index, bad: '' };
+          lists.push(rec.list);
+        }
+        if (shown && !rawTag.includes('-') && !/^(?:a|button|input)$/.test(tag)) rec.role = roles.includes('button') ? 'button' : roles.includes('link') ? 'link' : null;
+        stack.push(rec);
+        open.set(tag, (open.get(tag) || 0) + 1);
+      }
+      for (const l of lists) {
+        if (!l.bad || flaggedLists.has(l.index)) continue;
+        addFinding(findings, stats, {
+          key: 'list-non-li-child',
+          category: 'screenreader',
+          severity: 'warning',
+          wcag: 'WCAG 2.2: 1.3.1 Info and Relationships',
+          level: 'A',
+          title: 'List contains a non-list-item child',
+          affected_users: 'Screen-reader users navigating by list semantics',
+          location: `${rel}:${lineOf(text, l.index)}`,
+          description: `A <ul>/<ol> has a direct child that is not an <li> exposed as a list item (found ${l.bad}). Screen readers may not announce the list or its item count correctly.`,
+          fix: 'Make <li> the only structural child, without a presentation role; move wrapper elements and nested lists inside an <li>.',
+          code_before: snippetAt(text, l.index, 200),
+        });
+      }
+      for (const r of roleEls) {
+        if (ownName(r.attrs) || bodyHasName(visibleSlice(r.index + r.startLen, r.bodyEnd))) continue;
+        const isButton = r.role === 'button';
+        addFinding(findings, stats, {
+          key: isButton ? 'button-name-missing' : 'link-name-missing',
+          category: isButton ? 'keyboard' : 'screenreader',
+          severity: 'warning',
+          wcag: 'WCAG 2.2: 4.1.2 Name, Role, Value',
+          level: 'A',
+          title: isButton ? 'Button may not have an accessible name' : 'Link may not have an accessible name',
+          affected_users: 'Screen-reader and voice-control users',
+          location: `${rel}:${lineOf(text, r.index)}`,
+          description: `A <${r.tag} role="${r.role}"> with no visible text and no aria-label/aria-labelledby/title has no accessible name.`,
+          fix: 'Add visible text, aria-label, or aria-labelledby.',
+          code_before: snippetAt(text, r.index, r.startLen),
+        });
+      }
+    }
+
     let namelessButtons = 0;
+    const flaggedButtons = new Set();
     // Inner tag group must not swallow </button>: adjacent nameless buttons (icon rows)
     // otherwise merge into one greedy match and get undercounted.
     // wild-precision round 1 (2026-08-03), P=0.600: `title` is a valid last-resort accessible-
@@ -1297,6 +1509,8 @@ function scanFile(file, root, stats, findings) {
       // any match inside the match comes from a child (e.g. a labelled <svg>). Anchored to
       // `(?:^|\s)` for the same reason as above.
       if (/(?:^|\s)(?:aria-label(?:ledby)?|title)\s*=\s*["'][^"']/i.test(m[0])) continue;
+      if (/<img\b/i.test(m[0])) continue; // The block pass below checks visible image alternatives.
+      flaggedButtons.add(m.index);
       namelessButtons += 1;
       addFinding(findings, stats, {
         key: 'button-name-missing',
@@ -1322,6 +1536,7 @@ function scanFile(file, root, stats, findings) {
       if (attrState(m[0], 'title').state !== 'present-empty') continue;
       if (attrState(m[0], 'aria-label').state === 'present-value') continue;
       if (attrState(m[0], 'aria-labelledby').state === 'present-value') continue;
+      flaggedButtons.add(m.index);
       namelessButtons += 1;
       addFinding(findings, stats, {
         key: 'button-name-missing',
@@ -1339,42 +1554,53 @@ function scanFile(file, root, stats, findings) {
     // Buttons that DO have a name (text or a NON-EMPTY aria-label/title) are verified
     // keyboard passes. An empty aria-label="" escapes the nameless detector (suppression),
     // but a suppressed fail is not a pass — exclude those from the count.
+    // Block-level name check for the rest (recall round 1): a button whose text sits only
+    // under aria-hidden/hidden content, or whose empty aria-label/aria-labelledby (which
+    // accname treats as absent) is the only name candidate, falls through to its content.
+    let emptyLabelResolved = 0;
+    for (const b of lazyBlocks(text, /<button\b/gi, /<\/button>/gi, { untilGt: true })) {
+      if (!visible(b.index) || flaggedButtons.has(b.index)) continue;
+      const startTag = text.slice(b.index, b.bodyStart);
+      const emptyLabel = /\saria-label(?:ledby)?\s*=\s*(?:""|'')/i.test(startTag);
+      if (emptyLabel) emptyLabelResolved += 1;
+      if (ownName(startTag) || bodyHasName(visibleSlice(b.bodyStart, b.bodyEnd))) continue;
+      namelessButtons += 1;
+      addFinding(findings, stats, {
+        key: 'button-name-missing',
+        category: 'keyboard',
+        severity: 'warning',
+        wcag: 'WCAG 2.2: 4.1.2 Name, Role, Value',
+        title: 'Button may not have an accessible name',
+        affected_users: 'Screen-reader and voice-control users',
+        location: `${rel}:${lineOf(text, b.index)}`,
+        description: 'A button whose only name sources are empty or hidden (empty aria-label, or text under aria-hidden/hidden) has no accessible name.',
+        fix: 'Add visible text, aria-label, or aria-labelledby.',
+        code_before: snippetAt(text, b.index, b.end - b.index),
+      });
+    }
     const emptyAriaLabelButtons = tagMatchAll(text, /<button\b/gi, /<button\b[^>]*\saria-label(?:ledby)?\s*=\s*(?:""|'')[^>]*>/iy).filter(m => visible(m.index || 0)).length;
     const visibleButtons = [...text.matchAll(/<button\b/gi)].filter(m => visible(m.index || 0)).length;
-    const namedButtons = visibleButtons - namelessButtons - emptyAriaLabelButtons;
+    const namedButtons = visibleButtons - namelessButtons - Math.max(0, emptyAriaLabelButtons - emptyLabelResolved);
     for (let i = 0; i < Math.max(0, namedButtons); i++) addCheck(stats, 'keyboard', 'pass');
 
     // Link accessible-name. A link is "named" if it OR a descendant carries a
-    // non-empty aria-label / aria-labelledby / title, OR it wraps ANY <img>
-    // (deferred to the image-alt check above, which surfaces alt-less images), OR
-    // an <svg><title> with text, OR it has visible text. Inspecting the BODY (not
+    // non-empty aria-label / aria-labelledby / title, OR it wraps an <img> with a
+    // non-empty alt, OR an <svg><title> with text, OR it has visible text. Inspecting the BODY (not
     // just the <a> tag) means an icon link named by a child's aria-label is no
-    // longer false-flagged. Tier-1: not DOM-aware, NOT visibility-aware (hidden
-    // nameless links are over-reported vs axe — true of every static check here),
-    // and skips matches inside <script>/<style>.
+    // longer false-flagged. Tier-1: not DOM-aware; descendants hidden by an
+    // attribute or inline style give no name (see visibleSlice), and matches inside
+    // <script>/<style> are skipped.
     // Same blocks as text.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi), without rescanning to
     // EOF from every unclosed <a> (P5).
     for (const b of lazyBlocks(text, /<a\b/gi, /<\/a>/gi, { untilGt: true })) {
       if (!visible(b.index)) continue;
-      const attrs = text.slice(b.index + 2, b.bodyStart - 1), body = text.slice(b.bodyStart, b.bodyEnd);
+      const attrs = text.slice(b.index + 2, b.bodyStart - 1);
       if (!/\shref\s*=/.test(attrs)) continue; // anchor without href is not a link
       if (/\saria-hidden\s*=\s*["']true/i.test(attrs)) continue; // removed from the a11y tree
-      const svgTitle = body.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-      const named =
-        /\s(?:aria-label|aria-labelledby|title)\s*=\s*["'][^"']/.test(attrs) ||
-        /\s(?:aria-label|aria-labelledby|title)\s*=\s*["'][^"']/.test(body) ||
-        (!!svgTitle && svgTitle[1].trim().length > 0) ||
-        decodeCommonEntities(body.replace(/<[^>]*>/g, '')).trim().length > 0;
-      if (named) { addCheck(stats, 'screenreader', 'pass'); continue; }
-      // Wrapped images follow alt semantics: a NON-EMPTY alt names the link (pass); an
-      // image with NO alt attribute stays deferred to the image-alt check; images that
-      // ALL carry alt="" give the link no name at all -> real link-name violation.
-      const wrappedImgs = [...body.matchAll(/<img\b[^>]*>/gi)];
-      if (wrappedImgs.length) {
-        if (wrappedImgs.some(im => /\salt\s*=\s*["'][^"']/i.test(im[0]))) { addCheck(stats, 'screenreader', 'pass'); continue; }
-        if (wrappedImgs.some(im => !/\salt\s*=/i.test(im[0]))) continue;
-        // all wrapped images are alt="" -> fall through to the finding
-      }
+      // Name evidence comes from the VISIBLE body (hidden/aria-hidden subtrees contribute none)
+      // and an <img> without a non-empty alt names nothing, so an alt-less wrapped image is a
+      // link-name violation as well as an image-alt one (axe reports both).
+      if (ownName(text.slice(b.index, b.bodyStart)) || bodyHasName(visibleSlice(b.bodyStart, b.bodyEnd))) { addCheck(stats, 'screenreader', 'pass'); continue; }
       addFinding(findings, stats, {
         key: 'link-name-missing',
         category: 'screenreader',
@@ -1450,8 +1676,9 @@ function scanFile(file, root, stats, findings) {
     // input.
     const labelForIds = new Set([...text.matchAll(/<label\b[^>]*\sfor\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]));
     const elementIds = new Set([...text.matchAll(/\sid\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]));
-    for (const m of tagText.matchAll(/<input\b[^>]*>/gi)) {
+    for (const m of tagText.matchAll(/<(?:input|textarea)\b[^>]*>/gi)) {
       if (!visible(m.index || 0)) continue;
+      const isTextarea = /^<textarea/i.test(m[0]);
       const attrs = parseStartTag(m[0]);
       const typeValue = attrs.has('type') ? attrs.get('type').toLowerCase() : null;
       if (typeValue && INPUT_SKIP_TYPES.has(typeValue)) continue;
@@ -1471,7 +1698,12 @@ function scanFile(file, root, stats, findings) {
         else labelledInputs += 1;
         continue;
       }
+      // <textarea> joins only for the placeholder-only warning (unlabelled textareas are not
+      // judged here); type=search is excluded: its placeholder-only pattern is a policy call.
+      if (isTextarea && (!placeholderNonEmpty || titleNonEmpty)) continue;
+      if (typeValue === 'search' && placeholderNonEmpty && !titleNonEmpty) continue;
       if (titleNonEmpty || placeholderNonEmpty) {
+        const placeholderOnly = placeholderNonEmpty && !titleNonEmpty;
         // Satisfies 4.1.2 name computation (axe's label-title-only / non-empty-placeholder
         // precedent) but not 3.3.2's instructive-label intent — placeholder text disappears
         // on input, title is not a visible persistent label. review, not a critical fail.
@@ -1485,7 +1717,9 @@ function scanFile(file, root, stats, findings) {
           title: 'Input is named only by title or placeholder, not a persistent visible label',
           affected_users: 'Screen-reader, voice-control, and cognitive disability users',
           location: `${rel}:${lineOf(text, m.index || 0)}`,
-          description: 'The input has an accessible name (title or placeholder), so it is not nameless, but neither is a visible label that persists once the field has content.',
+          description: placeholderOnly
+            ? 'The field is labelled only by its placeholder. The hint disappears as soon as the user types and is often low-contrast; screen readers usually still announce the placeholder, so the field is not nameless.'
+            : 'The input has an accessible name (title or placeholder), so it is not nameless, but neither is a visible label that persists once the field has content.',
           fix: 'Add a visible <label for="..."> (or wrap the input in one) so the label persists once the user starts typing.',
           code_before: snippetAt(text, m.index || 0, m[0].length),
         });
@@ -1542,6 +1776,7 @@ function scanFile(file, root, stats, findings) {
       // knowledge by design; every other loop in this file gates on visible(), this one
       // didn't (2026-08 hunt round 2, id 104733: 9 findings inside an aria-hidden modal).
       if (!visible(sig.index || 0)) continue;
+      if (sig.key === 'quality-alt-filename' && filenameAltImgs.has(sig.index || 0)) continue; // already a 1.1.1 fail above
       addFinding(findings, stats, {
         key: sig.key,
         category: 'screenreader',
