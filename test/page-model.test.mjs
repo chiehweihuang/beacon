@@ -655,6 +655,10 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   const nested = (n) => { const jsx = '<a b={'.repeat(n) + '}/>'.repeat(n); return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const small = nested(20000), big = nested(80000);
   assert.ok(big < Math.max(small, 20) * 9, `nested brace values: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
+  // In component code `<a<a<a` is a run of comparisons: each `<` must not rescan to the end of the file.
+  const compared = (n) => { const jsx = '<a'.repeat(n); return Math.min(...[1, 2].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
+  const few = compared(5000), many = compared(20000);
+  assert.ok(many < Math.max(few, 20) * 9, `comparisons in component code: ${few.toFixed(0)} ms -> ${many.toFixed(0)} ms for 4x input`);
   const page = '<div><a href="#">Tea</a><img src=x alt=y></div>\n'.repeat(5e6 / 48);
   assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48), 'a 5 MB page is read whole');
 });

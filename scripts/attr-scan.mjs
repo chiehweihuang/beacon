@@ -178,9 +178,11 @@ export function* scanTags(text, skipRanges = [], reader = null) {
       continue;
     }
     let p = nameAt;
-    while (p < n && !WS.test(text[p]) && text[p] !== '/' && text[p] !== '>') p++;
+    // In component code the name stops at the first character no tag name holds, so `<a<a<a` is not rescanned to the end each time.
+    const code = reader && reader.braces && !close;
+    while (p < n && !WS.test(text[p]) && text[p] !== '/' && text[p] !== '>' && !(code && NOT_IN_TAG_NAME.test(text[p]))) p++;
     const rawTag = text.slice(nameAt, p);
-    if (reader && reader.braces && !close && isComparison(text, rawTag, p)) { i = nameAt; continue; }
+    if (code && ((p < n && NOT_IN_TAG_NAME.test(text[p])) || isComparison(text, p))) { i = nameAt; continue; }
     const attrs = new Map();
     let selfClosing = false, ended = false, fragments = null;
     const noteMarkup = (from, to) => { if (/<[a-zA-Z]/.test(text.slice(from, to))) (fragments ||= []).push([from + 1, to - 1]); };
@@ -239,8 +241,8 @@ export function* scanTags(text, skipRanges = [], reader = null) {
   }
 }
 // `i<n;i++`, `i<n - 1` or `a<b && c` in component code: what follows `<` cannot be a tag.
-function isComparison(text, rawTag, from) {
-  if (/[;,(){}[\]=&|+*?!"'`<]/.test(rawTag)) return true;
+const NOT_IN_TAG_NAME = /[;,(){}[\]=&|+*?!"'`<]/;
+function isComparison(text, from) {
   let p = from;
   while (p < text.length && WS.test(text[p])) p++;
   return p > from && /^(?:[&|=?,;+^%!)\]*-]|\/(?!\s*>|[/*]))/.test(text.slice(p, p + 20));
