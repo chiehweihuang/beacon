@@ -112,7 +112,8 @@ function titleHost(audit) {
 // An output named like an input would destroy it: the report is written after the audit is read.
 // Paths are compared as files, not as text: a hard link or a directory alias is the same file.
 function fileIdentity(path) {
-  try { const s = statSync(path); return `file ${s.dev}:${s.ino}`; } catch { /* not there yet */ }
+  // bigint: as a Number a Windows file id loses its low bits, and two files in one folder compare equal.
+  try { const s = statSync(path, { bigint: true }); return `file ${s.dev}:${s.ino}`; } catch { /* not there yet */ }
   try { if (lstatSync(path).isSymbolicLink()) return null; } catch { /* no link either */ } // points at a file that does not exist yet
   const rest = [];
   for (let dir = path; ; dir = dirname(dir)) { // the nearest folder that exists decides where the new file lands
