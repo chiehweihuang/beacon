@@ -275,15 +275,19 @@ const NOT_RENDERED = /^(?:none|table-column(?:-group)?)$/; // a column box rende
 const HIDES = /^(?:none|table-column(?:-group)?|hidden|collapse)$/;
 const IMPORTANT = 2 ** 40, INLINE = 2 ** 39, LAYER_IMPORTANT = 2 ** 42;
 
-// shortcut: matching work is capped so hostile stylesheets stay linear, and past the cap no
-// rule applies, which leaves the element visible. The base is far above what real pages use
-// (the heaviest wild-corpus page needs 2.1e6 steps); raise it if one ever reaches it.
+// shortcut: matching work is capped so hostile stylesheets stay linear; past the cap the whole
+// stylesheet counts as unread. A step stands for one comparison or lookup, and longer work is
+// charged as more. Real pages reach 9e7 steps (a 3.7 MB saved page with 11,925 elements);
+// raise the base if one needs more.
 const MATCH_STEPS_PER_NODE = 50;
-const MATCH_STEPS_BASE = 2e7;
+const MATCH_STEPS_BASE = 1e8;
 // Entries one page may store (one per selector per kept declaration). Real pages need a few
 // thousand (the heaviest of 160 measured: 5,172). A stylesheet above the cap is not used at all:
 // half of it would hide, show or name elements the rest undoes. The page then says so (TOO_LARGE).
 const MAX_CASCADE_ENTRIES = 200000;
+// (declaration, selector) pairs looked at, stored or not: many selectors before many declarations
+// multiply even when nothing is stored. Above this the stylesheet is not used either.
+const MAX_CASCADE_PAIRS = 2e6;
 const TOO_LARGE = Symbol('stylesheet too large');
 // Within one declaration block an exact repeat of a declaration adds nothing, so thousands of
 // repeats cost one entry. Only consecutive declarations of the same `{...}` merge: the same selector under another
@@ -312,7 +316,7 @@ function buildCascade(sheets, nodeCount) {
     if (state !== 'off') readStylesheet(css, state, rules);
   }
   const index = new Map(); // '#id' | '.class' | 'tag' | '*' -> selectors whose last compound needs it
-  let order = 0;
+  let order = 0, pairs = 0;
   const parsed = new Map(); // prelude -> its selectors; a list the browser may drop is loose as a whole
   const selectorsOf = (prelude) => {
     if (!parsed.has(prelude)) {
@@ -323,6 +327,7 @@ function buildCascade(sheets, nodeCount) {
   };
   for (const { prelude, layered, block, ...declaration } of lastDeclarations(rules)) {
     for (const selector of selectorsOf(prelude)) {
+      if (++pairs > MAX_CASCADE_PAIRS) return TOO_LARGE;
       const isContent = declaration.prop === 'content';
       if (isContent && !selector.pseudo) continue;
       // shortcut: layers are not ordered. A layered rule loses to any rule outside a layer, and
@@ -344,7 +349,8 @@ function buildCascade(sheets, nodeCount) {
   }
   let budget = MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE;
   const fits = (el, c) => {
-    budget -= 1 + c.classes.length + c.attrs.length;
+    // Comparing a long id or tag name costs as much as it is long.
+    budget -= 1 + c.classes.length + c.attrs.length + (c.long ??= ((c.id?.length || 0) + (c.tag?.length || 0) + c.classes.join('').length + c.attrs.join('').length) >>> 5);
     return budget > 0 && (!c.tag || c.tag === el.tag) && (c.id === null || el.attrs.get('id') === c.id)
       && c.attrs.every((a) => el.attrs.has(a)) && c.classes.every((k) => classesOf(el).has(k));
   };
@@ -368,7 +374,11 @@ function buildCascade(sheets, nodeCount) {
     for (const key of [id && `#${id}`, ...[...classesOf(el)].map((k) => `.${k}`), el.tag, '*']) {
       for (const rule of (key && index.get(key)) || []) {
         const last = rule.compounds.length - 1;
-        if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) found.push(rule);
+        if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) {
+          found.push(rule);
+          budget -= 4; // a match is sorted and applied, which a miss is not
+          if (Array.isArray(rule.value)) budget -= 2 * rule.value.length; // two passes of one lookup per attr() name
+        }
         if (budget <= 0) return []; // a rule that shows the element may be among the unread ones
       }
     }
@@ -399,13 +409,22 @@ function generatedBy(b) {
   if (value !== NOTHING && (isUnsure(b) || hid >= weight)) return UNSURE;
   return value !== WORDS && b.maybeText ? UNSURE : value;
 }
+// What attr(name) gives on this element. Read once: every matching rule asks, and a value may be long.
+function kindOf(el, name) {
+  // Only for an attribute the element has: a page may ask every element for a thousand absent names.
+  if (!el.attrs.has(name)) return hasValue(el, name) ? WORDS : hasIconValue(el, name) ? ICON : NOTHING;
+  el.kinds ||= new Map();
+  if (!el.kinds.has(name)) el.kinds.set(name, hasValue(el, name) ? WORDS : hasIconValue(el, name) ? ICON : NOTHING);
+  return el.kinds.get(name);
+}
+
 function resolveHiding(el, cascade, hiddenAttribute) {
   const boxes = { '': box(), before: box(), after: box() };
   if (hiddenAttribute) boxes[''].display.value = 'none';
   const apply = (d, base, target) => {
     const weight = base + (d.important && base > -1 && base < LAYER_IMPORTANT ? IMPORTANT : 0);
     const best = target[d.prop];
-    const value = !Array.isArray(d.value) ? d.value : d.value.some((name) => hasValue(el, name)) ? WORDS : d.value.some((name) => hasIconValue(el, name)) ? ICON : NOTHING;
+    const value = !Array.isArray(d.value) ? d.value : d.value.some((name) => kindOf(el, name) === WORDS) ? WORDS : d.value.some((name) => kindOf(el, name) === ICON) ? ICON : NOTHING;
     if (d.state !== 'maybe') { if (weight >= best.weight) Object.assign(best, { weight, value }); } else if (d.prop === 'content' ? value === NOTHING : HIDES.test(value)) best.hid = Math.max(best.hid, weight);
     else if (d.prop === 'content') target.maybeText = true;
     else best.shown = Math.max(best.shown, weight);
@@ -598,7 +617,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
       tag, rawTag, component, attrs, index: base + index, end: base + end, parent, foreign: inForeign,
       inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert,
       text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
-      bound: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
+      bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
       gone: false, unrendered: false, byCss: false, invisible: false, hidden: false, unsure: false, unsureIn: null, names: 0, plain: 0, whole: 0, blanks: 0, unusable: 0,
     };
     readAttributes(el, components);
@@ -815,18 +834,57 @@ export function parsePage(text, { components = false } = {}) {
   }
   // Name evidence in a label, without what the labelled control itself contributes. A label on
   // screen still names its control from inside an aria-hidden or inert container (Chromium).
+  const labelEvidence = (label) => (label.hidden && !label.unrendered && !label.invisible && !isAriaHidden(label) ? 'whole' : 'names');
   const labelNames = (label, control) => {
     if (label.unsureIn && label.unsureIn !== control.unsureIn) return false; // may be hidden while the control shows
-    const key = label.hidden && !label.unrendered && !label.invisible && !isAriaHidden(label) ? 'whole' : 'names';
+    const key = labelEvidence(label);
     return label[key] - (control.label === label ? control[key] : 0) > 0;
   };
-  const labelsOf = (el) => {
-    const id = el.attrs.get('id');
-    const byId = (id && (components || ids.get(id) === el) && labelsFor.get(id)) || [];
-    return el.label && el.label.closed && (components || el.label.control === el) ? [...byId, el.label] : byId;
+  const forTarget = (label) => label.attrs.get('for') ?? (components ? label.attrs.get('htmlfor') : undefined);
+  // The control's own wrapping label, and whether labels point at its id. In a component file
+  // every control with one id may belong to every label for it.
+  const wrapping = (el) => (el.label && el.label.closed && (components || el.label.control === el) ? el.label : null);
+  const pointing = (el) => { const id = el.attrs.get('id'); return id && (components || ids.get(id) === el) && labelsFor.has(id) ? id : null; };
+  // Asking every control about every label of its id is quadratic, so each question is answered
+  // once per id: up to two labels that say yes, for any control or for one unsure region. Two,
+  // because one of them may be the asking control's own wrapping label, which is judged apart.
+  const answers = new Map();
+  const indexed = new Set(labels);
+  const answerFor = (question, id, test) => {
+    let byId = answers.get(question);
+    if (!byId) answers.set(question, (byId = new Map()));
+    let found = byId.get(id);
+    if (!found) {
+      byId.set(id, (found = new Map()));
+      for (const label of labelsFor.get(id)) {
+        const region = test(label);
+        if (region === false) continue;
+        const list = found.get(region) || found.set(region, []).get(region);
+        if (list.length < 2) list.push(label);
+      }
+    }
+    return found;
   };
+  // Does some label of `el` satisfy `holds`? `test(label)` is the same question without a control:
+  // false, or the unsure region a control must be in (null: any control).
+  const someLabel = (el, question, holds, test) => {
+    const own = wrapping(el);
+    if (own && holds(own)) return true;
+    const id = pointing(el);
+    if (!id) return false;
+    // Only a label that is in the index: a wrapping label inside MathML or SVG labels nothing.
+    if (el.label && indexed.has(el.label) && forTarget(el.label) === id && holds(el.label)) return true;
+    const found = answerFor(question, id, test);
+    const other = (label) => label !== el.label;
+    return !!found.get(null)?.some(other) || (!!el.unsureIn && !!found.get(el.unsureIn)?.some(other));
+  };
+  const namesFrom = (label) => label[labelEvidence(label)] > 0 && (label.unsureIn || null);
   // In a component the label's text may come from a component or a spread.
-  const hasLabel = (el) => labelsOf(el).some((l) => (components && (l.mayHoldText || l.spread || l.rawTag === 'Label')) || labelNames(l, el));
+  const mayHold = (l) => components && (l.mayHoldText || l.spread || l.rawTag === 'Label');
+  const hasLabel = (el) => someLabel(el, 'has', (l) => mayHold(l) || labelNames(l, el), (l) => (mayHold(l) ? null : namesFrom(l)));
+  const provenByLabel = (el) => someLabel(el, 'proven', (l) => labelNames(l, el) && l.names > l.dyn, (l) => l.names > l.dyn && namesFrom(l));
+  const countLabels = (el) => !!wrapping(el) || pointing(el) !== null;
+  const unsureLabel = (l) => l.unusable > 0 || (!!l.unsureIn && l.names > 0);
 
   return {
     html, title,
@@ -834,7 +892,7 @@ export function parsePage(text, { components = false } = {}) {
     exposed: nodes.filter((el) => !el.inert && !el.hidden && !el.component),
     hasLabel,
     /** A <label> belongs to the control but holds no name. Chromium then ignores title and placeholder. */
-    hasEmptyLabel: (el) => labelsOf(el).length > 0 && !hasLabel(el),
+    hasEmptyLabel: (el) => countLabels(el) && !hasLabel(el),
     /** true, false, or null when an expression this file does not resolve may supply the name. */
     isNamed(el) {
       const reference = referenced(el);
@@ -846,18 +904,18 @@ export function parsePage(text, { components = false } = {}) {
     /** The name is in the file itself. A name that only an expression can supply is no finding, and no pass either. */
     isNameProven(el) {
       if (this.isNamed(el) !== true) return false;
-      return el.names - (referenced(el) === true && !provenReference(el) ? 1 : 0) > el.dyn || (el.tag === 'button' && labelsOf(el).some((l) => labelNames(l, el) && l.names > l.dyn));
+      return el.names - (referenced(el) === true && !provenReference(el) ? 1 : 0) > el.dyn || (el.tag === 'button' && provenByLabel(el));
     },
     isLabelProven(el) {
       const own = ['aria-label', 'aria-labelledby'].some((name) => !isBlank(el.attrs.get(name)) && !isExpression(el.attrs.get(name)) && (name === 'aria-label' || provenReference(el)));
-      return own || labelsOf(el).some((l) => labelNames(l, el) && l.names > l.dyn);
+      return own || provenByLabel(el);
     },
     isExpression,
     /** For a nameless element: it does hold text or a tooltip, which gives no usable name. */
     hasUnusedText: (el) => el.plain > 0 || el.unusable > 0
       || htmlTokens(el.attrs.get('aria-labelledby')).some((id) => ids.has(id) && ids.get(id).unusable > 0),
     /** The control's label holds only icon-font characters or text that may not be there. */
-    hasUnsureLabel: (el) => labelsOf(el).some((l) => l.unusable > 0 || (!!l.unsureIn && l.names > 0)),
+    hasUnsureLabel: (el) => someLabel(el, 'unsure', unsureLabel, (l) => unsureLabel(l) && null),
     /** Links, buttons, fields, images, frames and lists that CSS in this file hides. */
     /** The stylesheet was too large to use: what it hides, shows or names is unknown. */
     stylesUnread,

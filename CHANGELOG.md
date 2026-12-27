@@ -42,7 +42,9 @@
   `hidden` attribute when checking visibility and accessible names. Inline styles still affect
   visibility. The scanner issues a `styles-not-read` notice, counts no passes for that file and
   reports would-be failures as reviews with an explanation. The same happens when matching
-  selectors against elements runs out of its step budget part way through a file.
+  selectors against elements runs out of its step budget part way through a file. The budget is five
+  times larger and is charged by the work a step does (a matched rule, long names, `attr()`
+  lookups), so a 3.7 MB real page is read in full while pages built to be slow stay bounded.
 - **Static checks for button and link names**: the review for a button or link whose name
   could not be confirmed says so, instead of saying what Chromium computes. A `<button role="link">`
   is called a link.

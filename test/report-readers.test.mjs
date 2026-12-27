@@ -521,7 +521,7 @@ test('a finding held back because the stylesheet was not read keeps its own text
   for (const f of names) {
     assert.equal(f.check, 'review', f.key);
     assert.equal(f.unread_styles, true, f.key);
-    assert.doesNotMatch(`${f.title} ${f.description.replace(/ This file's stylesheet.*$/, '')}`, claims, f.key);
+    assert.doesNotMatch(`${f.title} ${f.description.replace(/ The scanner did not finish reading this file's stylesheet.*$/, '')}`, claims, f.key);
     assert.match(f.description, /did not finish reading this file's stylesheet/, f.key);
   }
   const items = JSON.parse(readFileSync(task, 'utf8')).items.filter(i => /name-missing|label-missing|label-weak/.test(i.key));

@@ -629,6 +629,25 @@ test('component files: values in braces, spreads and components mean cannot tell
   ], vue);
 });
 
+test('a page that needs more than 2e7 matching steps is still read in full', async () => {
+  const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
+  const rules = Array.from({ length: 1600 }, (_, i) => `.z${i} p{display:none}`).join(''); // at least 2.4e7 steps
+  assert.equal(parsePage(`<style>${rules}</style><main>${'<p>x</p>'.repeat(5000)}</main>`).stylesUnread, false);
+});
+
+test('labels of one repeated id all count, however many are empty', () => {
+  const empty = '<label htmlFor="a"></label>'.repeat(40);
+  check('input-label-missing', [
+    [1, `${empty}<input id="a" />`],
+    [1, `<label htmlFor="a"></label><input id="a" />`],
+    [0, `${empty}<label htmlFor="a">Tea</label><input id="a" />`],
+    [0, `<label htmlFor="a">Tea</label>${empty}<input id="a" />`],
+    // A wrapping label that also points at its control holds only the control's own words.
+    [1, `<label htmlFor="a"><input id="a" title="" /></label>${empty}`],
+    [0, `<label htmlFor="a">Tea<input id="a" /></label>${empty}`],
+  ], { wrap: (s) => `export default () => <div>${s}</div>;`, ext: 'jsx' });
+});
+
 test('hostile input: the model stays linear and never overflows the stack', async () => {
   const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
   const shapes = {
@@ -644,11 +663,17 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     'expression openers': (n) => '{{</ <?php '.repeat(n),
     'spaces inside a selector': (n) => `<style>.a${' '.repeat(n)}.b{display:none}</style><p class=b>x`,
     'svg breakouts': (n) => '<svg><g><p>'.repeat(n / 2),
+    'selector and declaration pairs that store nothing': (n) => `<style>${'a,'.repeat(n)}a{${Array.from({ length: n / 10 }, (_, i) => `content:attr(a${i});`).join('')}}</style><p>x`,
+    'nested blocks under a long unreadable list': (n) => `<style>${'a:x,'.repeat(n / 2)}a{${'@media all{display:none}'.repeat(n / 10)}}</style><p>x`,
+    'one long attribute read by many rules': (n) => { const k = Array.from({ length: n / 200 }, (_, i) => i); return `<style>${k.map((i) => `.k${i}::before{content:attr(title)}`).join('')}</style><button class="${k.map((i) => `k${i}`).join(' ')}" title="${'\uf00d'.repeat(n * 2)}"></button>`; },
   };
   for (const [name, shape] of Object.entries(shapes)) {
     const cost = (n) => {
       const page = shape(n);
-      return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(page); return performance.now() - t; }));
+      // The best of up to three runs. A run that takes seconds is not repeated: noise is small beside it.
+      let best = Infinity;
+      for (let run = 0, spent = 0; run < 3 && spent < 2000; run++) { const t = performance.now(); parsePage(page); const ms = performance.now() - t; spent += ms; best = Math.min(best, ms); }
+      return best;
     };
     const small = cost(20000), big = cost(80000); // 4x input: linear is ~4x, quadratic ~16x
     assert.ok(big < Math.max(small, 20) * 9, `${name}: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
@@ -656,6 +681,47 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   const nested = (n) => { const jsx = '<a b={'.repeat(n) + '}/>'.repeat(n); return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const small = nested(20000), big = nested(80000);
   assert.ok(big < Math.max(small, 20) * 9, `nested brace values: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
+  // Where a matching step is dearer than a plain lookup it is charged as more, so the step
+  // budget still bounds the time. Each page is under 1 MB.
+  const list = (n, of) => Array.from({ length: n }, (_, i) => of(i)).join('');
+  const attrs = list(24, (i) => `attr(a${i})`);
+  const stem = 'i'.repeat(870);
+  const dear = {
+    'many attr() names per rule': (k) => `<style>${`p::before{content:${attrs}}`.repeat(1600 * k)}</style>${'<p>x'.repeat(30000 * k)}`,
+    'many attr() names behind long lists': (k) => `<style>${`${'p::before,'.repeat(3999 * k)}p::before{content:${attrs}}`.repeat(7)}</style>${'<p>x'.repeat(8000 * k)}`,
+    'long ids that differ at the end': (k) => `<style>${list(120 * k, (i) => `#${stem}z${i} p{display:none}`)}</style>${list(400 * k, (i) => `<div id="${stem}${i}">`)}${'<p>x'.repeat(60000 * k)}`,
+    'every rule matches every element': (k) => `<style>${'p{display:block}'.repeat(20000 * k)}</style>${'<p>x'.repeat(150000 * k)}`,
+    'long class names': (k) => { const K = '\u8336'.repeat(300); return `<style>${`.${K} .${K} p{display:none}`.repeat(200 * k)}</style><div class="${K}"><div class="${K}">${'<p>x'.repeat(100000 * k)}`; },
+    'deep nesting under descendant rules': (k) => `<style>${list(2000 * k, (i) => `.a .b${i} p{display:none}`)}</style>${'<b>'.repeat(100000 * k)}${'<p>x'.repeat(130000 * k)}`,
+  };
+  for (const [name, shape] of Object.entries(dear)) {
+    const cost = (k) => { const page = shape(k); const t = performance.now(); parsePage(page); return performance.now() - t; };
+    const full = cost(1);
+    assert.ok(full < 15000, `${name}: ${full.toFixed(0)} ms`);
+    if (full < 9000) continue; // within 9x of the 1 s floor, whatever a quarter of it takes
+    const quarter = cost(0.25);
+    assert.ok(full < Math.max(quarter, 1000) * 9, `${name}: ${quarter.toFixed(0)} ms -> ${full.toFixed(0)} ms for 4x input`);
+  }
+  // The price of that charge, stated: 400 rules of 24 attr() names over 7,500 paragraphs is 3e6
+  // plain matches but 1.5e8 charged steps, so this 120 KB page is no longer read in full and its
+  // empty button is a review, not a failure. No saved real page comes near this shape.
+  assert.equal(parsePage(dear['many attr() names per rule'](0.25) + '<button></button>').stylesUnread, true);
+  assert.equal(parsePage(dear['many attr() names per rule'](0.01) + '<button></button>').stylesUnread, false);
+  // A thousand attr() names no element has: nothing is kept per element for an absent attribute.
+  { const names = list(1030, (i) => `attr(n${i})`); const before = process.memoryUsage().heapUsed;
+    const page = parsePage(`<style>${list(103, (i) => `p::before{content:${names.slice(i * 90, i * 90 + 180)}`.replace(/[^)]*$/, '') + '}')}</style>${'<p>x'.repeat(60000)}`);
+    assert.ok(page.elements.every((el) => !el.kinds), 'no cache entry for an absent attribute'); void before; }
+  // Past the pair cap the stylesheet is not read, never read in part.
+  assert.equal(parsePage(`<style>${list(1500, (i) => `a${i}`).replace(/a(\d+)/g, 'p.c$1,').slice(0, -1)}{${list(1500, (i) => `content:attr(d${i});`)}}</style><p>x`).stylesUnread, true, 'pair cap');
+  // The same price at its edge: both pages are read in full without the per-match and name-length charges.
+  for (const [name, read, unread] of [['every rule matches every element', 0.08, 0.0825], ['long class names', 0.40, 0.45]]) {
+    assert.equal(parsePage('<button></button>' + dear[name](read)).stylesUnread, false, `${name} at ${read}`);
+    assert.equal(parsePage('<button></button>' + dear[name](unread)).stylesUnread, true, `${name} at ${unread}`);
+  }
+  // Labels of one repeated id: every control may ask about every label.
+  const labels = (n) => { const jsx = `<div>${'<label htmlFor="a"></label>'.repeat(n)}${'<input id="a" />'.repeat(n)}</div>`; const t = performance.now(); const p = parsePage(jsx, { components: true }); for (const el of p.elements) if (el.tag === 'input') { p.hasLabel(el); p.hasEmptyLabel(el); p.hasUnsureLabel(el); p.isLabelProven(el); } return performance.now() - t; };
+  const fewLabels = labels(4000), manyLabels = labels(16000);
+  assert.ok(manyLabels < Math.max(fewLabels, 50) * 9, `labels of one id: ${fewLabels.toFixed(0)} ms -> ${manyLabels.toFixed(0)} ms for 4x input`);
   // A selector within the length limit: `\aaaaaa` must read one way only, or an unclosed `[` retries every split.
   const selector = (css) => { const t = performance.now(); const page = parsePage(`<style>${css}{display:none}</style><p>Tea</p>`); return [performance.now() - t, page]; };
   for (const k of [9, 140]) {
@@ -675,6 +741,10 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   // Out of steps, the rest of the sheet is unread: a later rule may show what `hidden` or an earlier rule hides, so the page says so and hides nothing by CSS.
   const spent = parsePage(`${heavy(2000)}<p hidden class="late"><button>Tea</button></p><style>.x::before{content:"Cup"}</style><button class="x"></button>`);
   assert.equal(spent.stylesUnread, true, 'a spent step budget is reported like a stylesheet too large to read');
+  // Words generated before the budget ran out are taken back: they were counted from half a stylesheet.
+  const early = parsePage(`<style>.w::before{content:"Tea"}</style><button class="w"></button>${heavy(2000)}`);
+  assert.equal(early.stylesUnread, true);
+  assert.equal(early.isNamed(early.elements.find((el) => el.tag === 'button')), false);
   assert.equal(spent.elements.filter((el) => el.tag === 'button' && el.hidden).length, 0, 'and `hidden` is not trusted');
   assert.equal(spent.elements.filter((el) => el.generated).length, 0, 'and no name comes from generated content');
   assert.equal(spent.elements.find((el) => el.tag === 'button').text, 1, 'while real text stays counted');
@@ -700,6 +770,7 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     ['no-break space opens an attribute name', `[${N}data-x]`, `<button data-x></button><button ${N}data-x></button>`, [false, true]],
     ['no-break space closes an attribute name', `[data-x${N}]`, `<button data-x></button><button data-x${N}></button>`, [false, true]],
     ['escaped space at the end', '.a\\ ', '<button class="a"></button><button class="b"></button>', [false, false]],
+    ['escaped space before a comma', '.a\\ ,.b', '<button class="b"></button><button class="a"></button>', [true, false]],
     ['CRLF after an escape is one newline', '.a\\62\r\nc', '<button class="abc"></button><button class="ab"></button><button class="c"></button>', [true, false, false]],
     ['CRLF after a six-digit escape', '.a\\000062\r\nc', '<button class="abc"></button><button class="ab"></button>', [true, false]],
     ['CRLF after an escape in an attribute name', '[data-\\78\r\ny]', '<button data-xy></button><button data-x></button>', [true, false]],
@@ -932,4 +1003,30 @@ test('a later rule shows what an escaped-backslash class hides: the visible butt
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A label inside MathML is not an HTML label: Chromium gives both controls an empty name
+// (element.labels holds only the empty outer label), so each is still reported.
+test('a wrapping label inside MathML names nothing: the control is still reported', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    const page = (control) => `<!doctype html><html lang="en"><head><title>Tea</title></head><body><main><h1>Tea</h1>\n<label for="f"></label><math><label for="f">Tea<mtext>${control}</mtext></label></math>\n<label for="g">Milk</label><input id="g"></main></body></html>`;
+    for (const [control, key] of [['<input id="f">', 'input-label-missing'], ['<button id="f"></button>', 'button-name-missing']]) {
+      writeFileSync(join(dir, 'p.html'), page(control));
+      execFileSync('node', [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', 'p.html'], { cwd: dir, stdio: 'pipe' });
+      const audit = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+      assert.deepEqual(audit.findings.filter((f) => /name-missing|label-missing/.test(f.key)).map((f) => [f.key, f.location, f.check ?? 'fail']), [[key, 'p.html:2', 'fail']], control);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The label index must answer as a label-by-label scan did.
+test('labels by id: the wrapping label with for, a second label, and an empty one', async () => {
+  const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
+  const has = (html) => { const p = parsePage(html); return p.hasLabel(p.elements.find((el) => el.tag === 'input')); };
+  assert.equal(has('<label for="a">Tea <input id="a"></label>'), true);
+  assert.equal(has('<label for="a"><input id="a" title="x"></label>'), false);
+  assert.equal(has('<label for="a"><input id="a" title="x"></label><label for="a">Tea</label>'), true);
 });
