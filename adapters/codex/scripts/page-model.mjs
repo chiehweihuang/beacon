@@ -127,8 +127,10 @@ const isCssSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\
 const trimCss = (text) => { // by index: a regex ending in `+$` retries at every space of a long run
   let from = 0, to = text.length;
   while (from < to && isCssSpace(text[from])) from++;
-  while (to > from && isCssSpace(text[to - 1]) && text[to - 2] !== '\\') to--; // `.a\ ` keeps its escaped space
-  return text.slice(from, to);
+  while (to > from && isCssSpace(text[to - 1])) to--;
+  let slashes = 0;
+  while (to - slashes > from && text[to - slashes - 1] === '\\') slashes++;
+  return text.slice(from, slashes % 2 && to < text.length ? to + 1 : to); // an odd run escapes the space after it: `.a\ ` keeps it, `.a\\ ` does not
 };
 const SELECTOR_TOKEN = new RegExp(String.raw`(${SPACE}*[>+~]${SPACE}*|${SPACE}+)|([*&])|([.#]?)(${NAME})|\[${SPACE}*(${NAME})${SPACE}*(\]|[~|^$*]?=)|(::?)([\w-]+)(\(?)`, 'iy');
 const ATTRIBUTE_REST = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]"'])*\]/y;

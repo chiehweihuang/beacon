@@ -704,6 +704,12 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     ['CRLF after a six-digit escape', '.a\\000062\r\nc', '<button class="abc"></button><button class="ab"></button>', [true, false]],
     ['CRLF after an escape in an attribute name', '[data-\\78\r\ny]', '<button data-xy></button><button data-x></button>', [true, false]],
     ['CRLF then LF after an escape separates', '.a\\62\r\n\nc', '<button class="abc"></button><button class="ab"></button><p class="ab"><button class="c"></button></p>', [false, false, false]],
+    ['two backslashes, then a space: the space is not escaped', '.a\\\\ ', '<button class="a\\"></button><button class="b">Go</button>', [true, false]],
+    ['two backslashes, then a space, in an id', '#a\\\\ ', '<button id="a\\"></button><button id="b">Go</button>', [true, false]],
+    ['two backslashes, then a space, before a comma', '.a\\\\ ,.zz', '<button class="a\\"></button><button class="b">Go</button>', [true, false]],
+    ['four backslashes, then two spaces', '.a\\\\\\\\  ', '<button class="a\\\\"></button><button class="b">Go</button>', [true, false]],
+    ['two backslashes and no space', '.a\\\\', '<button class="a\\"></button><button class="b">Go</button>', [true, false]],
+    ['three backslashes, then a space: the space is escaped', '.a\\\\\\ ', '<button class="a\\ "></button><button class="a\\">Go</button>', [false, false]],
     ['ASCII spaces around selectors', ' .ab \n, .zz ', '<button class="ab"></button><button class="zz"></button><button class="q"></button>', [true, true, false]],
   ]) {
     assert.deepEqual(parsePage(`<style>${selector}{display:none}</style>${body}`).elements.filter((el) => el.tag === 'button').map((el) => el.hidden), hidden, name);
