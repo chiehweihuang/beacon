@@ -13,7 +13,7 @@ The user-facing interface is a plain-language request or skill invocation, not t
 
 1. **Guide before code**：when designing layout, forms, navigation, modals, color, typography, motion, responsive behavior, or component patterns.
 2. **Advisor during code**：when editing HTML, CSS, JSX, TSX, Vue, Svelte, SwiftUI, Android Compose, Flutter, React Native, or UI-like JS/TS.
-3. **Inspect after code**：when reviewing a page, component, prototype, PR, or live URL for accessibility / AEO risk.
+3. **Inspect after code** — For an audit, repair pass or retest, start with [the inspection workflow](../../references/beacon-inspect.md). Read its detailed references only when the relevant situation arises.
 
 Beacon's Codex package does not install a PostToolUse hook. Apply advisor mode explicitly when UI files are created or edited.
 
@@ -29,7 +29,7 @@ Beacon's Codex package does not install a PostToolUse hook. Apply advisor mode e
    - Screenshot checks at desktop and 320px mobile width.
 5. Report findings as user-impact first, criterion second.
 
-For substantial rendered UI work, run the bundled `design-qa.mjs` gate. It records the seven-width light/dark screenshot matrix, horizontal overflow, crushed primary text columns, forbidden font fallbacks, and browser errors in machine-readable JSON. Its machine pass is not human visual approval; actual 200% browser zoom, dead space, supported locales/states, and visual quality remain explicit manual checks.
+For substantial rendered UI work, run the bundled `design-qa.mjs` gate. At the full level it records the eight-viewport light/dark screenshot matrix, horizontal overflow, crushed primary text columns, forbidden font fallbacks, and browser errors in machine-readable JSON. Its machine pass is not human visual approval; actual 200% browser zoom, dead space, supported locales/states, and visual quality remain explicit manual checks.
 
 ## Categories
 
@@ -50,7 +50,11 @@ Resolve the Beacon plugin root as the directory two levels above this `SKILL.md`
 
 - Full design guidance: `../../references/beacon-guide.md`
 - During-code advisor rules: `../../references/beacon-advisor.md`
-- Full audit process: `../../references/beacon-inspect.md`
+- Live, dynamic, blocked or partially captured pages — `../../references/inspect-browser.md`
+- Detailed category checks and repair patterns — `../../references/inspect-checks.md`
+- Merges, reader tasks and scoring — `../../references/inspect-evidence.md`
+- Local records, disputes and statements — `../../references/inspect-handoff.md`
+- Optional tools and CI — `../../references/inspect-integrations.md`
 - WCAG criteria: `../../references/wcag-quick.md`
 - Component patterns: `../../references/patterns.md`
 - Disability categories: `../../references/disabilities.md`
@@ -94,39 +98,11 @@ Keep the shell working directory at the project being reviewed so project-relati
 node "<beacon-plugin-root>/scripts/advisor.mjs" path/to/file.tsx
 ```
 
-For a repeatable static baseline, Codex may run:
+For inspection, use the check, repair, retest and evidence steps in [the inspection workflow](../../references/beacon-inspect.md). Keep the private output folder outside the scanned paths and preserve each round. The scripts are helpers. An audit or a generated task grants no permission to change, share or publish anything.
 
-```text
-node "<beacon-plugin-root>/scripts/static-audit.mjs" --scope "Project UI" --output reports/a11y/audit-results.json src app public
-```
+If Node.js is unavailable, continue manually and disclose that the automated baseline was not run. Never invent scores, claim human verification from browser measurements or use a machine pass as a certificate.
 
-Then generate the HTML report:
-
-```text
-node "<beacon-plugin-root>/scripts/generate-report.mjs" reports/a11y/audit-results.json --output reports/a11y/a11y-report.html
-```
-
-For rendered layout evidence, Codex may run:
-
-```text
-node "<beacon-plugin-root>/scripts/design-qa.mjs" --url <url-or-file> --output reports/design-qa/design-qa.json
-```
-
-Exit `2` means a blocking machine check failed. Exit `3` means capture was incomplete. Within an authorized UI task, fix the smallest root cause and rerun, for at most three correction rounds. Stop earlier if the same blocker repeats without new evidence. Do not change the Experience Contract, product scope, content, or design direction to make the gate pass; surface that choice instead.
-
-These commands are not the required user interface. They exist so the skill can repeat the same checks consistently instead of relying only on free-form review. If Node.js is unavailable, continue with manual review and state that the automated baseline was not run.
-
-See `../../references/repeat-testing.md` and `../../references/goal-workflows.md` for the longer contract.
-
-## HTML Report
-
-If an audit JSON exists, generate Beacon's interactive report:
-
-```text
-node "<beacon-plugin-root>/scripts/generate-report.mjs" audit-results.json --output a11y-report.html
-```
-
-Do not invent a numeric score without an evidence-backed audit JSON. If you cannot verify runtime behavior, mark it unverifiable.
+See `../../references/repeat-testing.md` and `../../references/goal-workflows.md` for project workflows.
 
 ## Output Rules
 
@@ -136,4 +112,4 @@ Do not invent a numeric score without an evidence-backed audit JSON. If you cann
 - State what was checked and what could not be verified.
 - For code work, make the smallest patch that fixes the issue.
 - For design work, give the accessible pattern before decorative styling.
-- For repeated testing, keep audit JSON and HTML report under a project-local `reports/a11y/` or equivalent ignored/generated folder unless the project already has a convention.
+- For repeated testing, preserve the audit JSON, HTML report and agent task in a fresh private folder per round. A project-local generated folder works only when outside the scanned paths.
