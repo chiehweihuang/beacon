@@ -642,6 +642,7 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     'long class lists': (n) => `<style>${'.q.zz{display:none}'.repeat(n / 4)}</style>${`<p class="${Array.from({ length: n / 20 }, (_, i) => `c${i}`).join(' ')} q">x`.repeat(10)}`,
     'one rule per element': (n) => `<style>${'.b{display:none}'.repeat(n / 2)}</style>${'<p class=b>x'.repeat(n / 2)}`,
     'expression openers': (n) => '{{</ <?php '.repeat(n),
+    'spaces inside a selector': (n) => `<style>.a${' '.repeat(n)}.b{display:none}</style><p class=b>x`,
     'svg breakouts': (n) => '<svg><g><p>'.repeat(n / 2),
   };
   for (const [name, shape] of Object.entries(shapes)) {
@@ -686,6 +687,27 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     assert.deepEqual(two.elements.filter((el) => el.tag === 'button').map((el) => el.hidden), [true, false], `escape followed by U+${space.codePointAt(0).toString(16)} hides the button whose class holds that space`);
   }
   assert.deepEqual(parsePage('<style>.a\\62 c{display:none}</style><button class="ab c"></button><button class="abc"></button>').elements.filter((el) => el.tag === 'button').map((el) => el.hidden), [false, true], 'an ASCII space still ends the escape');
+  // Chromium 149: only ASCII spaces separate or pad a selector. Any other space is a name character, at the edges too.
+  const N = '\u00a0', I = '\u3000';
+  for (const [name, selector, body, hidden] of [
+    ['name ends in a no-break space', `.ab${N}`, `<button class="ab${N}"></button><button class="ab"></button>`, [true, false]],
+    ['name ends in an ideographic space', `.ab${I}`, `<button class="ab${I}"></button><button class="ab"></button>`, [true, false]],
+    ['no-break space before a comma', `.ab${N},.zz`, `<button class="ab${N}"></button><button class="ab"></button>`, [true, false]],
+    ['no-break space after a comma', `.zz,${N}ab`, `<button class="ab"></button><button class="zz"></button>`, [false, true]],
+    ['escape, then a no-break space at the end', `.a\\62${N}`, `<button class="ab${N}"></button><button class="ab"></button>`, [true, false]],
+    ['no-break space before the first selector', `${N}.ab`, `<button class="ab"></button><button class="zz"></button>`, [false, false]],
+    ['no-break space after a child combinator', `.p >${N}.ab`, `<p class="p"><button class="ab"></button></p><button class="ab"></button>`, [false, false]],
+    ['no-break space opens an attribute name', `[${N}data-x]`, `<button data-x></button><button ${N}data-x></button>`, [false, true]],
+    ['no-break space closes an attribute name', `[data-x${N}]`, `<button data-x></button><button data-x${N}></button>`, [false, true]],
+    ['escaped space at the end', '.a\\ ', '<button class="a"></button><button class="b"></button>', [false, false]],
+    ['CRLF after an escape is one newline', '.a\\62\r\nc', '<button class="abc"></button><button class="ab"></button><button class="c"></button>', [true, false, false]],
+    ['CRLF after a six-digit escape', '.a\\000062\r\nc', '<button class="abc"></button><button class="ab"></button>', [true, false]],
+    ['CRLF after an escape in an attribute name', '[data-\\78\r\ny]', '<button data-xy></button><button data-x></button>', [true, false]],
+    ['CRLF then LF after an escape separates', '.a\\62\r\n\nc', '<button class="abc"></button><button class="ab"></button><p class="ab"><button class="c"></button></p>', [false, false, false]],
+    ['ASCII spaces around selectors', ' .ab \n, .zz ', '<button class="ab"></button><button class="zz"></button><button class="q"></button>', [true, true, false]],
+  ]) {
+    assert.deepEqual(parsePage(`<style>${selector}{display:none}</style>${body}`).elements.filter((el) => el.tag === 'button').map((el) => el.hidden), hidden, name);
+  }
   // In component code `<a<a<a` is a run of comparisons: each `<` must not rescan to the end of the file.
   const compared = (n) => { const jsx = '<a'.repeat(n); return Math.min(...[1, 2].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const few = compared(5000), many = compared(20000);
@@ -869,4 +891,21 @@ test('a stylesheet too large to read decides nothing: no element is hidden, name
   const atCap = auditOf(`${full}b{content:none}`);
   assert.deepEqual(atCap.button, ['fail']);
   assert.equal(notice(atCap).length, 0);
+});
+
+// What the user acts on is the line in the finding: it must be the button the browser shows.
+test('a class name that ends in a non-ASCII space: the finding names the visible button', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    for (const [name, selector, hiddenClass] of [['end', '.ab\u00a0', 'ab\u00a0'], ['comma', '.ab\u3000,.zz', 'ab\u3000'], ['crlf', '.a\\62\r\nc', 'abc']]) {
+      const page = `<!doctype html><html lang="en"><head><title>Tea</title><style>${selector.replace('\r\n', '\r\n')}{display:none}</style></head><body><main><h1>Tea</h1>\n<button class="${hiddenClass}"></button>\n<button class="ab"></button>\n</main></body></html>`;
+      const visibleLine = page.split('<button class="ab">')[0].split('\n').length;
+      writeFileSync(join(dir, 'p.html'), page);
+      execFileSync('node', [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', 'p.html'], { cwd: dir, stdio: 'pipe' });
+      const { findings } = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+      assert.deepEqual(findings.filter((f) => f.key === 'button-name-missing').map((f) => [f.location, f.check ?? 'fail']), [[`p.html:${visibleLine}`, 'fail']], name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

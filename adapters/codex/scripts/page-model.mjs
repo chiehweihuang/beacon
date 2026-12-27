@@ -102,7 +102,7 @@ function generatedText(value) {
   if (isBlank(text) ? /\bvar\(/i.test(used) : isIconOnly(text)) return ICON;
   return isBlank(text) ? NOTHING : WORDS;
 }
-const unescapeCss = (text) => text.replace(/\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))/gi, (_, hex, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16) || 0xFFFD, 0x10FFFF)) : char));
+const unescapeCss = (text) => text.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\n]))/gi, (_, hex, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16) || 0xFFFD, 0x10FFFF)) : char));
 
 // One declaration -> { prop, value, important }, or null when it changes neither hiding nor names.
 function readDeclaration(source) {
@@ -119,9 +119,18 @@ function readDeclaration(source) {
 
 const MAX_COMPOUNDS = 8;
 const MAX_SELECTOR = 1000; // characters
-// A hex escape takes every digit it can (six at most), and only an ASCII space ends it (a no-break space is a name character), so a name reads one way only and a failed match does not retry each split.
-const NAME = String.raw`(?:[\w-]|[^\x00-\x7F]|\\(?:[0-9a-f]{6}|[0-9a-f]{1,5}(?![0-9a-f]))[ \t\r\n\f]?|\\[^\n0-9a-f])+`;
-const SELECTOR_TOKEN = new RegExp(String.raw`(\s*[>+~]\s*|\s+)|([*&])|([.#]?)(${NAME})|\[\s*(${NAME})\s*(\]|[~|^$*]?=)|(::?)([\w-]+)(\(?)`, 'iy');
+// A hex escape takes every digit it can (six at most), and only one ASCII space ends it (CRLF counts as one; a no-break space is a name character), so a name reads one way only and a failed match does not retry each split.
+const NAME = String.raw`(?:[\w-]|[^\x00-\x7F]|\\(?:[0-9a-f]{6}|[0-9a-f]{1,5}(?![0-9a-f]))(?:\r\n|[ \t\r\n\f])?|\\[^\n0-9a-f])+`;
+// CSS whitespace is ASCII only. `\s` and trim() also take no-break and ideographic spaces, which are name characters.
+const SPACE = String.raw`[ \t\r\n\f]`;
+const isCssSpace = (ch) => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f';
+const trimCss = (text) => { // by index: a regex ending in `+$` retries at every space of a long run
+  let from = 0, to = text.length;
+  while (from < to && isCssSpace(text[from])) from++;
+  while (to > from && isCssSpace(text[to - 1]) && text[to - 2] !== '\\') to--; // `.a\ ` keeps its escaped space
+  return text.slice(from, to);
+};
+const SELECTOR_TOKEN = new RegExp(String.raw`(${SPACE}*[>+~]${SPACE}*|${SPACE}+)|([*&])|([.#]?)(${NAME})|\[${SPACE}*(${NAME})${SPACE}*(\]|[~|^$*]?=)|(::?)([\w-]+)(\(?)`, 'iy');
 const ATTRIBUTE_REST = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]"'])*\]/y;
 // A selector list with a pseudo class or element the browser does not know is dropped as a whole.
 const PSEUDO_CLASSES = new Set(words('active any-link autofill checked default defined dir disabled empty enabled first-child first-of-type focus focus-visible focus-within fullscreen has host host-context hover in-range indeterminate invalid is lang last-child last-of-type link modal muted not nth-child nth-last-child nth-last-of-type nth-of-type only-child only-of-type open optional out-of-range paused picture-in-picture placeholder-shown playing popover-open read-only read-write required root scope state target user-invalid user-valid valid visited where -webkit-any -webkit-any-link -webkit-autofill -webkit-full-screen'));
@@ -147,7 +156,7 @@ function closeParen(text, from) {
 // the elements the browser would pick, and buildCascade lets it show content but never hide it.
 // A trailing ::before/::after is kept apart. null: styles only some other pseudo-element.
 function parseSelector(text) {
-  const source = text.trim();
+  const source = trimCss(text);
   const blank = (child = false) => ({ tag: null, id: null, classes: [], attrs: [], child });
   const unreadable = { compounds: [blank()], hasChild: false, pseudo: '', weight: roughWeight(source.slice(0, MAX_SELECTOR)), loose: true, invalid: true };
   if (!source || source.length > MAX_SELECTOR) return unreadable;
@@ -242,7 +251,7 @@ function readStylesheet(css, state, rules) {
     // A stray brace, or a semicolon after a rule: the browser drops the next rule.
     if (ch === '}' ? stack.length === 1 : ch === ';' && !frame.rule && !/^\s*(?:<!--\s*)?@/.test(segment)) { segment = ch; continue; }
     if (ch === '{') {
-      const prelude = segment.trim();
+      const prelude = trimCss(segment);
       const { rule, state, layered } = frame;
       if (!prelude || /^[};]/.test(prelude)) stack.push({ rule: null, state: 'off', layered });
       // Inside another rule a selector is relative to it. That link is not followed, so the rule may only show.
