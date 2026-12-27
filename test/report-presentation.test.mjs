@@ -21,7 +21,7 @@ test('all three generator surfaces preserve audit input and produce identical st
     const outputs = ['core/scripts', 'scripts', 'adapters/codex/scripts'].map((path, i) => {
       const isolated = join(dir, path);
       mkdirSync(isolated, {recursive:true});
-      for (const module of ['generate-report', 'jurisdictions', 'report-components', 'report-styles', 'report-interactions']) {
+      for (const module of ['generate-report', 'jurisdictions', 'report-components', 'report-styles', 'report-interactions', 'report-readers']) {
         copyFileSync(`${path}/${module}.mjs`, join(isolated, `${module}.mjs`));
       }
       const target = join(dir, `${i}.html`);

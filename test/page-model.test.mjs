@@ -1,0 +1,837 @@
+// Beacon · the page model (core/scripts/page-model.mjs) as the static scanner uses it.
+// One test per cause of misses and false alarms, each with a page that must be reported and a
+// near twin that must not. Verdicts marked [ax] were probed in Chromium's accessibility tree.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+
+const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), '../core/scripts');
+
+// Scans every page in one run and returns, per page, how many findings carry `key`
+// (and, when `check` is given, that check).
+function counts(key, pages, ext = 'html', check) {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    pages.forEach((page, i) => writeFileSync(join(dir, `p${i}.${ext}`), page));
+    execFileSync('node', [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', '.'], { cwd: dir, stdio: 'pipe' });
+    const { findings } = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    return pages.map((_, i) => findings.filter((f) => f.key === key && (!check || (f.check ?? 'fail') === check) && f.location.split(':')[0] === `p${i}.${ext}`).length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// rows: [expected count, markup]
+function check(key, rows, { wrap = (s) => s, ext, as } = {}) {
+  const actual = counts(key, rows.map(([, markup]) => wrap(markup)), ext, as);
+  assert.deepEqual(rows.map(([, markup], i) => [actual[i], markup]), rows);
+}
+const body = (markup) => `<!doctype html><html lang="en"><head><title>Tea shop</title></head><body><main>${markup}</main></body></html>`;
+const head = (markup) => `<!doctype html><html lang="en"><head>${markup}</head><body><p>Tea</p></body></html>`;
+const inBody = { wrap: body };
+const inHead = { wrap: head };
+
+test('tokenizer: comments, scripts, textareas, templates and quoted values hold no elements', () => {
+  check('html-lang-missing', [
+    [1, '<!-- <html lang="de"> --><html><title>x</title>'],
+    [1, '<html data-hint=\'try lang="de"\'><title>x</title>'],
+    [0, '<html data-hint="a > b" lang="de"><title>x</title>'],
+    [0, '<html class="page"><html lang="de"><title>x</title>'], // a repeated <html> adds attributes
+  ]);
+  check('document-title-missing', [
+    [1, '<script type="text/plain"><title>Menu</title></script>'],
+    [0, '<script type="text/plain"><title></title></script><title>Menu</title>'],
+    [1, '<template><title>Menu</title></template>'],
+    [1, '<meta name="memo" content="<title>Menu</title>">'],
+    [0, '<title>Menu</title\n>'],
+    [1, '<title></title><title>Menu</title>'], // document.title reads the first one
+  ], inHead);
+  check('image-alt-missing', [
+    [1, '<img src="cup.png" data-memo=\'alt="Cup"\'>'],
+    [0, '<img data-size="4 > 3" src="cup.png" alt="Cup">'],
+    [0, '<template><img src="cup.png"></template>'],
+    [0, '<textarea aria-label="Code"><img src="cup.png"></textarea>'],
+    [1, '<template shadowrootmode="open"><img src="cup.png"></template>'], // rendered markup
+  ], inBody);
+});
+
+test('attributes: exact names, spaces around =, first duplicate wins, any letter case', () => {
+  check('image-alt-missing', [
+    [1, '<img src="cup.png" data-alt="Cup">'],
+    [0, '<IMG SRC="cup.png" ALT = "Cup">'],
+  ], inBody);
+  check('frame-title-missing', [
+    [1, '<iframe src="map.html" data-title="Map"></iframe>'],
+    [1, '<iframe src="map.html" title="" title="Map"></iframe>'],
+    [0, '<iframe src="map.html" title="Map" title=""></iframe>'],
+  ], inBody);
+});
+
+test('character references are decoded before a value is judged', () => {
+  check('document-title-missing', [
+    [1, '<title>&#x20;&NewLine;&nbsp;</title>'],
+    [0, '<title>&#84;ea</title>'],
+  ], inHead);
+  check('input-label-missing', [
+    [0, '<label for="caf&eacute;">Cup</label><input id="café">'],
+    [1, '<label for="cup">Cup</label><input id="c&#85;p">'],
+  ], inBody);
+  check('html-lang-invalid', [
+    [0, '<html lang="de&#45;AT"><title>x</title>'],
+    [1, '<html lang="de&lowbar;AT"><title>x</title>'],
+  ]);
+});
+
+test('language tags follow the BCP 47 grammar', () => {
+  const page = (lang) => `<html lang="${lang}"><title>x</title>`;
+  const good = ['de', 'zh-yue-HK', 'sr-Cyrl-RS', 'es-419', 'sl-rozaj-biske', 'de-1996', 'th-u-nu-thai-ca-buddhist', 'fr-x-shop', 'x-shop', 'i-klingon'];
+  const bad = ['de-1', 'de-AT-CH', 'de-AT-Latn', 'de-t', 'de-x', 'de AT', 'de-1996-1996', 'de-u-nu-latn-u-ca-iso8601', 'de-abcdefghi', 'deutsch'];
+  check('html-lang-invalid', [...good.map((l) => [0, page(l)]), ...bad.map((l) => [1, page(l)])]);
+});
+
+test('accessible names follow references, not the presence of an attribute [ax]', () => {
+  const icon = '<svg aria-hidden="true"><path d="M0 0"/></svg>';
+  check('button-name-missing', [
+    [1, `<button aria-labelledby="gone">${icon}</button>`],
+    [1, `<i id="t"></i><button aria-labelledby="t">${icon}</button>`],
+    [0, `<b id="t">Pour</b><button aria-labelledby="gone t">${icon}</button>`],
+    [0, `<b id="t" hidden>Pour</b><button aria-labelledby="t">${icon}</button>`], // hidden text may be referenced
+    [1, `<b id="t"><i hidden>Pour</i></b><button aria-labelledby="t">${icon}</button>`],
+    [1, `<b id="u">Pour</b><i id="t" aria-labelledby="u"></i><button aria-labelledby="t">${icon}</button>`], // no chaining
+    [0, `<b id="u">Pour</b><button><i aria-labelledby="u"></i></button>`],
+    [1, `<b id="t">Pour</b><button aria-describedby="t">${icon}</button>`],
+    [0, '<button title=""><b>Pour</b></button>'],
+    [1, '<button><template>Pour</template></button>'],
+    [1, '<button><svg><desc>Pour</desc></svg></button>'],
+    [0, '<button><svg><title>Pour</title></svg></button>'],
+    [1, '<button><img src="a.png" alt="Pour" role="none"></button>'],
+    [0, '<button><input type="text" value="2"></button>'],
+    [1, '<a role="button" tabindex="0"></a>'],
+  ], inBody);
+  check('link-name-missing', [
+    [1, '<a href="/tea" data-aria-label="Tea"></a>'],
+    [1, '<a href="/tea"><a href="/cup">Cup</a>'], // the second link closes the first
+  ], inBody);
+  check('image-alt-missing', [
+    [0, '<img src="a.png" aria-label="Cup">'],
+    [0, '<b id="c">Cup</b><img src="a.png" aria-labelledby="c">'],
+    [1, '<img src="a.png" aria-labelledby="c">'],
+    [0, '<img src="a.png" title="Cup">'],
+    [1, '<img src="a.png" role="img none">'], // the first known role counts
+    [1, '<img src="a.png" role="none" tabindex="0">'], // focusable: the role is ignored
+  ], inBody);
+  check('frame-title-missing', [
+    [1, '<iframe src="a.html" title="  "></iframe>'],
+    [0, '<iframe src="a.html" aria-label="Map"></iframe>'],
+  ], inBody);
+});
+
+test('a label names one control, and only with exposed text [ax]', () => {
+  check('input-label-missing', [
+    [0, '<label for=cup>Cup</label><input id=cup>'],
+    [1, '<label for="cup"></label><input id="cup">'],
+    [1, '<label><input name="cup"></label>'],
+    [1, '<label><input name="cup" value="2"></label>'], // its own value is not its label
+    [1, '<label for="cup" hidden>Cup</label><input id="cup">'],
+    [1, '<label for="cup">Cup</label><b id="cup"></b><input id="cup">'], // the id belongs to the <b>
+    [1, '<label>Cup <input aria-label="A"> <input name="b"></label>'],
+    [1, '<label for="other">Cup <input id="cup"></label>'],
+    [1, '<!-- <label for="cup">Cup</label> --><input id="cup">'],
+  ], inBody);
+});
+
+test('the tree follows the HTML parser on stray table markup [ax]', () => {
+  check('input-label-missing', [
+    [1, '<label for="cup"><tr hidden></label><input id="cup">'], // no table: the <tr> is dropped, the label is empty
+    [0, '<label for="cup"><tr hidden>Cup</label><input id="cup">'],
+    [1, '<table style="visibility:hidden"><input name="cup"><tr><td>x</td></tr></table>'], // moved out of the table
+    [0, '<table style="visibility:hidden"><tr><td><input name="cup"></td></tr></table>'],
+  ], inBody);
+  check('button-name-missing', [[1, '<button><title>Pour</title></button>']], inBody); // <title> is never rendered
+});
+
+test('hiding is resolved from same-file CSS [ax]', () => {
+  const page = (css, markup) => `<style>${css}</style>${markup}<p>end</p>`;
+  const img = '<img src="a.png">';
+  check('image-alt-missing', [
+    [0, page('.off{display:none}', `<div class="big off">${img}</div>`)],
+    [0, page('#x .off, .y{visibility:hidden}', `<div id="x"><p><b class="off">${img}</b></p></div>`)],
+    [0, page('aside.off > div{display:none}', `<aside class="off"><div>${img}</div></aside>`)],
+    [1, page('aside.off{display:none}', `<div class="off">${img}</div>`)],
+    [1, page('.off{display:none} div.off{display:block}', `<div class="off">${img}</div>`)],
+    [0, page('.off{display:none!important} #x{display:block}', `<div id="x" class="off">${img}</div>`)],
+    [1, page('/* .off{display:none} */', `<div class="off">${img}</div>`)],
+    [1, page('@media print{.off{display:none}}', `<div class="off">${img}</div>`)],
+    [0, page('@media screen{.off{display:none}}', `<div class="off">${img}</div>`)],
+    [1, page('.off{display:none} @media (min-width:700px){.on{display:block}}', `<div class="off on">${img}</div>`)], // shown at some width
+    [1, page('.off:not(.a, .b, .c){display:none}', `<div class="b">${img}</div>`)],
+    [1, page('.off{visibility:hidden} .on{visibility:visible}', `<div class="off"><p class="on">${img}</p></div>`)],
+    [1, page('[hidden]{display:block}', `<div hidden>${img}</div>`)],
+    [1, page('.off{display:none;color:red', `<div>${img}</div>`)],
+    [1, page('.off:not(.on){display:none}', `<div class="off">${img}</div>`)], // a script may add the class
+    [1, page('html:not( .js , .no ) .off{display:none}', `<div class="off">${img}</div>`)],
+    [1, page('.off:not(p .off){display:none}', `<p><b class="off">${img}</b></p>`)], // not understood: visible
+    [0, page('.off{display:table-column}', `<div class="off">${img}</div>`)], // a column box renders no content
+    [0, page('.a .b .off{display:none}', `<div class="a"><div class="b"><div class="b"><p class="off">${img}</p></div></div></div>`)],
+    [0, page('.a > .b .off{display:none}', `<div class="a"><div class="b"><div class="b"><p class="off">${img}</p></div></div></div>`)],
+  ], inBody);
+  check('button-name-missing', [
+    [1, page('.off{display:none}', '<button><b class="off">Pour</b></button>')],
+    [1, page('.i::before{content:"x";visibility:hidden}', '<button><b class="i"></b></button>')],
+    [1, page('.i::before{content:"x"} .i:before{display:none}', '<button><b class="i"></b></button>')],
+    [1, page('.i::before{content:"\\2713" / ""}', '<button><b class="i"></b></button>')], // alternative text: none
+    [0, page('.i::before{content:"\\2713" / "Pour"}', '<button><b class="i"></b></button>')],
+    [1, page('.i::before{content:url("a.png")}', '<button><b class="i"></b></button>')],
+    [1, page('.i:hover::before{content:"x"}', '<button><b class="i"></b></button>')],
+    [0, page('.i::before{content:"\\2713"}', '<button><b class="i"></b></button>')], // generated text is a name
+    [1, page('button:empty{display:none}', '<button></button>')], // a script may fill it
+    [1, page('.i::before{content:""}', '<button><b class="i"></b></button>')],
+  ], inBody);
+});
+
+test('a rule that may show content keeps it judged, also when its selector cannot be read [ax]', () => {
+  const img = '<img src="a.png">';
+  const page = (css, open, close = '</div>') => `<style>.p{display:none}${css}</style>${open}${img}${close}<p>end</p>`;
+  const shown = [
+    ['.p:first-child{display:block}', '<div><div class="p">', '</div></div>'],
+    ['.p[data-open="true"]{display:block}', '<div class="p" data-open="true">'],
+    ['[data-theme="a b"] .p{display:block}', '<div data-theme="a b"><div class="p">', '</div></div>'],
+    ['h2+.p{display:block}', '<h2>Tea</h2><div class="p">'],
+    ['main > h2 ~ .p{display:block}', '<h2>Tea</h2><div class="p">'],
+    ['.p:nth-child(2n + 1){display:block}', '<div class="p">'],
+    [':is(.p, .q > .r){display:block}', '<div class="p">'],
+    ['.p:where(:not(.x)){display:block}', '<div class="p">'],
+    ['#t:checked~.p{display:block}', '<input id="t" type="radio" aria-label="T"><div class="p">'],
+    ['.w{& .p{display:block}}', '<div class="w"><div class="p">', '</div></div>'],
+    ['.w{.p{display:block}}', '<div class="w"><div class="p">', '</div></div>'],
+    ['.w:hover .p{display:block}', '<div class="w"><div class="p">', '</div></div>'],
+    ['.w:focus-within .p{display:block}', '<div class="w"><div class="p">', '</div></div>'],
+    ['.p:target{display:block}', '<div class="p" id="x">'],
+    ['.\\70:first-child{display:block}', '<div class="p">'], // an escaped name
+    ['.p{@media (min-width:1px){display:block}}', '<div class="p">'],
+    ['.a .b .c .d .e .f .g .h .p{display:block}', `${'abcdefgh'.replace(/./g, '<div class="$&">')}<div class="p">`, '</div>'.repeat(9)],
+  ];
+  const kept = [
+    ['.q:hover{display:block}', '<div class="p">'],
+    ['.w:hover .p{display:block}', '<div class="p">'],
+    ['h2+.q{display:block}', '<div class="p">'],
+    ['.p::selection{display:block}', '<div class="p">'],
+    ['div:is(div){display:block}', '<div class="p">'], // weaker than the rule that hides
+    ['.p.on{display:block}', '<div class="p">'], // opened by a click
+  ];
+  check('image-alt-missing', [...shown.map((x) => [1, page(...x)]), ...kept.map((x) => [0, page(...x)])], inBody);
+  check('image-alt-missing', [ // the browser drops these hiding rules, or another layer wins
+    [1, `<style>.m,.z:unknown-x{display:none}</style><div class="m">${img}</div>`],
+    [1, `<style>.m,.z::-moz-x{display:none}</style><div class="m">${img}</div>`],
+    [0, `<style>.m,.z::-webkit-x{display:none}</style><div class="m">${img}</div>`],
+    [0, `<style>.m,.z::placeholder{display:none}</style><div class="m">${img}</div>`],
+    [1, `<style>.q{color:red}}.m{display:none}</style><div class="m">${img}</div>`],
+    [1, `<style>.q{color:red};.m{display:none}</style><div class="m">${img}</div>`], // the same after a stray semicolon
+    [1, `<style>@media all{.q{color:red};.m{display:none}}</style><div class="m">${img}</div>`],
+    [0, `<style>@import "x.css";.m{display:none}</style><div class="m">${img}</div>`],
+    [0, `<style>.q{color:red};.q{color:red}.m{display:none}</style><div class="m">${img}</div>`],
+    [0, `<style>.m{display:none}}.q{display:block}</style><div class="m">${img}</div>`],
+    [1, `<style>.m{display:none none}</style><div class="m">${img}</div>`],
+    [1, `<style>@layer base{.m{display:none}} div{display:block}</style><div class="m">${img}</div>`],
+    [1, `<style>@layer a,b;@layer b{div{display:block}}@layer a{.m{display:none}}</style><div class="m">${img}</div>`],
+    [0, `<style>@layer base{.m{display:none}}</style><div class="m">${img}</div>`],
+    [0, `<style>@layer base{div{display:block}} .m{display:none}</style><div class="m">${img}</div>`],
+  ], inBody);
+});
+
+test('content that a script reveals at load is judged, and skipped content is counted', () => {
+  const markup = '<img src="a.png">';
+  const cloaked = (css, attrs = '', html = '', bodyAttrs = '') => `<!doctype html><html lang="en" ${html}><head><title>Tea</title><style>${css}</style></head><body ${bodyAttrs}><div ${attrs}>${markup}</div></body></html>`;
+  check('image-alt-missing', [
+    [1, cloaked('[v-cloak]{display:none}', 'v-cloak')],
+    [1, cloaked('[x-cloak]{display:none!important}', 'x-cloak')],
+    [1, cloaked('.ng-cloak,[ng\\:cloak],[data-ng-cloak]{display:none!important}', 'class="ng-cloak"')],
+    [1, cloaked('.no-js .x{display:none}', 'class="x"', 'class="no-js"')],
+    [1, cloaked('html:not(.js) .x{display:none}', 'class="x"')],
+    [1, cloaked('.x{display:none}.js .x{display:block}', 'class="x"', 'class="no-js"')],
+    [1, cloaked('.x{visibility:hidden}body.loaded .x{visibility:visible}', 'class="x"')],
+    [1, cloaked('img:not([src]):not([srcset]){visibility:hidden}').replace('src=', 'data-src=')],
+    [1, cloaked('body:not(.loaded) .x{visibility:hidden}', 'class="x"')],
+    ...['wow', 'elementor-invisible', 'page-loading'].map((c) => [1, cloaked(`.${c}{visibility:hidden}.${c}.on{visibility:visible}`, `class="${c}"`)]),
+    ...['is-initialized', 'slick-initialized', 'flickity-enabled', 'is-rendered'].map((c) => [1, cloaked(`.x{visibility:hidden}.x.${c}{visibility:visible}`, 'class="x"')]),
+    [1, cloaked('.js-disabled .x{display:none}', 'class="x"', 'class="js-disabled"')],
+    [0, cloaked('.invisible{visibility:hidden}', 'class="invisible"')], // a utility class, not a loading state
+    [1, cloaked('body{visibility:hidden}')],
+    [1, cloaked('body{display:none!important}')],
+    [1, cloaked('html{display:none}')],
+    [1, cloaked('', '', '', 'style="display:none"')],
+    [0, cloaked('.menu{display:none}', 'class="menu"')],
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    writeFileSync(join(dir, 'p.html'), body('<style>.menu{display:none}.v{visibility:hidden}</style><div class="menu"><p>x</p><a href="/a"></a><button></button><img src="a.png"></div><ul class="v"><li>x</li></ul><div hidden><img src="b.png"></div><img src="c.png" alt="c">'));
+    const run = (script, ...args) => execFileSync('node', [join(SCRIPTS, script), ...args], { cwd: dir, stdio: 'pipe' });
+    run('static-audit.mjs', '--output', 'audit.json', 'p.html');
+    const audit = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    assert.equal(audit.summary.skipped_hidden_by_css, 4); // link, button, image, list
+    assert.equal(audit.findings.some((f) => /hidden_by_css|hidden-by-css/.test(f.key)), false);
+    run('generate-report.mjs', 'audit.json', '--output', 'report.html');
+    const html = readFileSync(join(dir, 'report.html'), 'utf8');
+    assert.match(html, /<b>4<\/b> hidden items were not checked/);
+    assert.match(html, /<b>4<\/b> 個平常藏起來的項目/);
+    writeFileSync(join(dir, 'audit.json'), JSON.stringify({ ...audit, summary: { ...audit.summary, skipped_hidden_by_css: 1 } }));
+    run('generate-report.mjs', 'audit.json', '--output', 'report.html');
+    assert.match(readFileSync(join(dir, 'report.html'), 'utf8'), /<b>1<\/b> hidden item was not checked/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a name made only of icon-font characters is a review, never a pass', () => {
+  const css = '<style>.fa-x:before{content:"\\f00d"}.fa-v:before{content:var(--fa)}</style>';
+  const rows = [
+    '<button><i class="fa-x"></i></button>', '<button><i class="fa-v"></i></button>', '<button><i>&#xf00d;</i></button>', '<button><i>\ue5cd</i></button>',
+    '<button aria-label="&#xf00d;"></button>', '<button title="Close"><i class="fa-x"></i></button>', '<b id="t">&#xf00d;</b><button aria-labelledby="t"></button>',
+  ].map((m) => css + m);
+  check('button-name-missing', rows.map((m) => [1, m]), { ...inBody, as: 'review' });
+  check('button-name-missing', rows.map((m) => [0, m]), { ...inBody, as: 'fail' });
+  check('button-name-missing', [[0, `${css}<button><i class="fa-x"></i> Close</button>`], [0, `${css}<button aria-label="Close"><i class="fa-x"></i></button>`]], inBody);
+  check('link-name-missing', [[1, `${css}<a href="/tea"><i class="fa-x"></i></a>`]], { ...inBody, as: 'review' });
+  check('input-label-missing', [[1, `${css}<label for="q"><i class="fa-x"></i></label><input id="q">`], [0, '<label for="q"></label><input id="q">']], { ...inBody, as: 'review' });
+  check('link-name-missing', [[1, '<a href="/tea"><img src="a.png" alt="" title="Tea"></a>'], [0, '<a href="/tea"><img src="a.png" alt=""></a>']], { ...inBody, as: 'review' }); // a tooltip is there
+});
+
+test('an unquoted font import does not cost the rule after it [ax]', () => {
+  check('link-name-missing', [
+    [0, '@import url(https://fonts.example.com/css2?family=Inter:wght@400;700&display=swap);.m{display:none}'],
+    [0, '@import url( https://fonts.example.com/css2?a;b );.m{display:none}'],
+    [0, '<!-- @import "a.css"; .m{display:none} -->'],
+    [0, '.x{background:url(a;b.png)}.m{display:none}'],
+    [1, '.x{color:red};.m{display:none}'],
+  ], { wrap: (css) => body(`<style>${css}</style><a class="m" href="/a"></a>`) });
+});
+
+test('text that may not be there is never a certain name', () => {
+  const button = (css, inner = '<i></i>', attrs = '') => `<style>${css}</style><button class="c" ${attrs}>${inner}</button>`;
+  const tip = '<i></i><span class="t">Edit</span>';
+  const unsure = [
+    button('.c:after{content:"Edit";display:none}.c:hover:after{display:block}'),
+    button('.c:after{content:attr(data-tip);visibility:hidden}.c:hover::after{visibility:visible}', '<i></i>', 'data-tip="Edit"'),
+    button('.c:after{content:"Edit";display:none}@media (max-width:600px){.c:after{display:block}}'),
+    button('@media (max-width:600px){.c:after{content:"Edit"}}'),
+    button('.c:focus:after{content:"Edit"}'),
+    button('.c:after{content:"Edit"}.c:not(:hover):after{display:none}'),
+    button('.c:after{content:"Edit"}.c:not(:hover):after{content:none}'),
+    button('.c:after{content:url(a.png) / "Edit";display:none}.c:hover:after{display:block}'),
+    button('.t{display:none}.c:hover .t{display:inline}', tip),
+    button('.t{visibility:hidden}.c:focus-within .t{visibility:visible}', tip),
+    button('.t{display:none}.c:hover .t{display:inline}', '<img class="t" src="a.png" alt="Edit">'),
+    button('.t{display:none}.c:hover .t{display:inline}', '<svg class="t"><title>Edit</title></svg>'),
+    `${button('.t{display:none}.x:hover .t{display:inline}', '', 'aria-labelledby="z"')}<b id="z" class="x"><i class="t">Edit</i></b>`,
+    `${button('.x:before{content:"Edit";display:none}.x:hover:before{display:inline}', '', 'aria-labelledby="z"')}<b id="z" class="x"></b>`,
+  ];
+  check('button-name-missing', unsure.map((m) => [1, m]), { ...inBody, as: 'review' });
+  check('button-name-missing', unsure.map((m) => [0, m]), { ...inBody, as: 'fail' });
+  // An icon that shows without the uncertain rule stays an icon, and comes before the tooltip.
+  const icon = '.c:after{content:"\\e900"}';
+  check('button-name-missing', [
+    [1, button(`${icon}.c:hover:after{content:"\\e901"}`, '', 'title="Edit"')],
+    [1, button(`${icon}@media (max-width:600px){.c:after{display:none}}`, '', 'title="Edit"')],
+    [0, button(`${icon}.c:after{display:none}.c:hover:after{display:block}`, '', 'title="Edit"')],
+  ], { ...inBody, as: 'review' });
+  check('button-name-missing', [
+    [1, button('.btn-loading{display:none}', '<svg></svg><span class="btn-loading">Loading</span>')],
+    [1, button('.t:after{content:"Edit"}', '<svg class="t"></svg>')], // an <svg> has no such boxes
+  ], inBody);
+  check('button-name-missing', [
+    [0, button('.c:after{content:"Edit"}.c:hover:after{display:block}')], // shown in any case
+    [0, button('.c:before{content:"Edit"}.c:after{content:"Edit";display:none}.c:hover:after{display:block}')],
+    [0, button('.c:after{content:"Edit";display:none}.c:hover:after{display:block}', '<i></i>', 'title="Edit"')],
+    [0, button('.t{display:none}.c:hover .t{display:inline}', `${tip} Edit`)],
+    [0, `<style>.w{display:none}.v:hover .w{display:block}</style><div class="v"><div class="w"><button>Edit</button></div></div>`],
+    [0, `${button('.x{display:none}p:hover .x{display:inline}', '', 'aria-labelledby="z"')}<p><b id="z" class="x">Edit</b></p>`], // read while hidden too
+    [1, `${button('.x{display:none}.x:before{content:"Edit"}', '', 'aria-labelledby="z"')}<b id="z" class="x"></b>`], // a box that is not rendered has no generated text
+    [1, button('.c:after{content:attr(data-tip)}')],
+    [1, button('.c:after{content:attr(data-tip)}', '<i></i>', 'data-tip=""')],
+    [0, button('.c:after{content:attr(data-tip)}', '<i></i>', 'data-tip="Edit"')],
+    [0, button('.c:after{content:attr(data-tip, "Edit")}')],
+    [1, button('.c:after{content:" " attr(data-tip) attr(data-x)}')],
+    [1, button('.c{counter-increment:n}.c:after{content:counter(n)}')], // Chromium leaves the number out
+    [1, button('.c{counter-increment:n}.c:after{content:counters(n, ".")}')],
+    [0, button('.c{counter-increment:n}.c:after{content:counter(n) " Edit"}')],
+  ], inBody);
+  // Nothing of the selector is left to say that it is about this button: a failure, not a review.
+  check('button-name-missing', [[1, button('.is-loading:after{content:"Wait"}')], [1, button(':is(.q,.r):after{content:"Tea"}')]], { ...inBody, as: 'fail' });
+  const field = (css, label) => `<style>${css}</style><p class="x">${label}</p><input id="q">`;
+  const show = '.t{display:none}.x:hover .t{display:inline}';
+  const labels = [
+    field(show, '<label class="t" for="q">Name</label>'),
+    field(show, '<label for="q"><b class="t">Name</b></label>'),
+    field('label:after{content:"Name";display:none}.x:hover label:after{display:inline}', '<label for="q"></label>'),
+  ];
+  check('input-label-missing', labels.map((m) => [1, m]), { ...inBody, as: 'review' });
+  check('input-label-missing', [
+    [0, `<style>${show}</style><div class="x"><div class="t"><label for="q">Name</label><input id="q"></div></div>`],
+    [0, `<style>${show}</style><div class="x"><label class="t">Name <input></label></div>`],
+  ], inBody);
+  const jsx = (markup) => `export const F = () => (<>${markup}</>);`;
+  check('input-label-missing', [
+    [1, jsx('<label htmlFor="q"></label><input id="q" type="text" />')],
+    [1, jsx('<label htmlFor="q"><svg /></label><input id="q" type="text" />')],
+    [0, jsx('<label htmlFor="q"><Trans id="name" /></label><input id="q" type="text" />')],
+    [0, jsx('<label htmlFor="q">{name}</label><input id="q" type="text" />')],
+    [0, jsx('<label htmlFor="q" {...rest} /><input id="q" type="text" />')],
+    [0, jsx('<Label htmlFor="q" text="Name" /><input id="q" type="text" />')],
+  ], { ext: 'jsx' });
+  const vue = (markup) => `<template><div>${markup}</div></template>`;
+  check('input-label-missing', [
+    ...['<i18n-t keypath="name" />', '<component :is="x" />'].map((m) => [0, vue(`<label for="q">${m}</label><input id="q" type="text">`)]),
+    [0, vue('<label for="q" v-t="\'name\'"></label><input id="q" type="text">')],
+    [0, vue('<label><input type="checkbox"><i18n-t keypath="name" /></label>')],
+    [1, vue('<label for="q"><span></span></label><input id="q" type="text">')],
+  ], { ext: 'vue' });
+  check('input-label-missing', [[0, '<label for="q" bind:textContent={name}></label><input id="q" type="text">']], { ext: 'svelte' });
+  const inProps = [
+    jsx('<button><svg /><span hidden={!open}>Edit</span></button>'),
+    jsx('<button><Trans text={<b>Close</b>} /></button>'),
+  ];
+  check('button-name-missing', inProps.map((m) => [1, m]), { ext: 'jsx', as: 'review' });
+});
+
+test('component files: markup inside brace values is read, comparisons are not tags', () => {
+  const jsx = { ext: 'jsx' };
+  const img = '<img src={a} />';
+  check('image-alt-missing', [
+    [1, `export const F = () => (<Controller render={({ field }) => (<div><button onClick={field.clear}>x</button>${img}</div>)} />);`],
+    [1, `export const F = () => (<List renderItem={(i) => ${img}} />);`],
+    [1, `export const F = () => (<Route element={<main><Card media={${img}} /></main>} />);`],
+    [2, `export const F = () => (<Card media={${img}}>${img}</Card>);`],
+    [1, `export const F = (p) => (<Card {...(p.x ? { media: ${img} } : {})} />);`],
+    [0, `export const F = () => (<div hidden><Card media={${img}} /></div>);`],
+    [1, `for(let i=0;i<n;i++) { r.push(${img}) }`],
+    [1, `if (a<b) { return ${img} }`],
+    [1, `if (a<b && c<d) { return ${img} }`],
+    ...['- 1', '* 2', '/ 2'].map((rest) => [1, `for (let i=0; i<n ${rest}; i++) { r.push(${img}) }`]),
+    [1, `const x = i<arr.length ? { y: ${img} } : null`],
+    [1, `export const F = () => (<div inert={busy}>${img}</div>);`],
+    [1, `export const F = () => (<div hidden={busy}>${img}</div>);`],
+    [0, `export const F = () => (<div inert>${img}</div>);`],
+  ], jsx);
+  check('button-name-missing', [[1, 'export const F = () => (<Row action={<button onClick={go}><svg /></button>} />);']], jsx);
+  check('input-label-missing', [
+    [0, 'export const F = () => (<Label>Name <input type="text" /></Label>);'],
+    [0, 'export const F = () => (<><Label htmlFor="a">Name</Label><input id="a" /></>);'],
+    [0, 'export const F = () => (<label>Name <Controller render={() => <input type="text" />} /></label>);'],
+    [1, 'export const F = () => (<Controller render={() => <input type="text" />} />);'],
+  ], jsx);
+  check('list-non-li-child', [[0, 'export const F = () => (<ul data-x={<div />}><li>x</li></ul>);']], jsx);
+});
+
+test('lists: text and every element child count, components and expressions do not', () => {
+  check('list-non-li-child', [
+    [1, '<ul>Tea</ul>'],
+    [1, '<UL><DIV>Tea</DIV></UL>'],
+    [1, `<ul><li>${'long '.repeat(1000)}</li><p>Tea</p></ul>`],
+    [0, '<ul><li>Tea<li>Cup</ul>'],
+    [0, '<ul>&nbsp;<!-- Tea --><li>Tea</li></ul>'],
+    [0, '<ul>{{#each teas}}<li>{{name}}</li>{{/each}}</ul>'],
+    [0, '<ul><li>Tea</li><div hidden>x</div></ul>'],
+  ], inBody);
+});
+
+test('viewport: the parsed value decides, 200% zoom is the limit, the last tag wins [ax]', () => {
+  const meta = (content) => `<title>x</title><meta name="viewport" content="${content}">`;
+  check('viewport-zoom-disabled', [
+    [0, meta('width=device-width, maximum-scale=2')],
+    [1, meta('width=device-width, maximum-scale=1.9')],
+    [1, meta('user-scalable=n&#111;')],
+    [1, meta('user-scalable=0.5')],
+    [0, meta('user-scalable=device-width')],
+    [0, meta('maximum-scale=-1')],
+    [1, '<title>x</title><meta content="maximum-scale=1" data-x="2 > 1" name = viewport>'],
+    [0, '<title>x</title><meta name="viewport" data-content="user-scalable=no" content="width=device-width">'],
+    [0, `<!-- ${meta('user-scalable=no')} -->`],
+    [0, meta('user-scalable=no') + meta('width=device-width')],
+    [0, meta('maximum-scale={{ zoom }}')],
+  ], inHead);
+});
+
+test('names from content stop where Chromium stops [ax]', () => {
+  const art = '<img src="a.png" alt="">';
+  check('link-name-missing', [
+    // a tooltip on an inner element with no role of its own is not exposed
+    [1, '<a href="/tea"><i title="Tea"></i></a>'],
+    [1, `<a href="/tea"><span title="Tea">${art}</span></a>`],
+    [0, '<a href="/tea" title="Tea"><i></i></a>'],
+    [0, '<a href="/tea"><abbr title="Tea"></abbr></a>'],
+    [0, '<a href="/tea"><i role="img" title="Tea"></i></a>'],
+    [0, '<a href="/tea"><span tabindex="-1" title="Tea"></span></a>'],
+    [0, '<a href="/tea"><img src="a.png" title="Tea"></a>'],
+    // an <svg> gives its label, its tooltip or its own <title>, not its drawn text
+    [1, '<a href="/tea"><svg><text y="9">Tea</text></svg></a>'],
+    [1, '<a href="/tea"><svg><g><title>Tea</title><path d="M0 0"/></g></svg></a>'],
+    [0, '<a href="/tea"><svg><title>Tea</title></svg></a>'],
+    [0, '<a href="/tea"><svg aria-label="Tea"><path d="M0 0"/></svg></a>'],
+    // containers with a role of their own keep their content to themselves
+    [1, '<a href="/tea"><article><h3>Tea</h3></article></a>'],
+    [1, '<a href="/tea"><div role="group">Tea</div></a>'],
+    [0, '<a href="/tea"><article aria-label="Tea"><h3>Cup</h3></article></a>'],
+    [0, '<a href="/tea">Tea <article>Cup</article></a>'],
+    [0, '<a href="/tea"><article role="none">Tea</article></a>'],
+    [0, '<a href="/tea"><section><div><p>Tea</p></div></section></a>'],
+  ], inBody);
+  check('button-name-missing', [
+    [1, '<button><i title="Pour"></i></button>'],
+    [0, '<b id="t"><i title="Pour"></i></b><button aria-labelledby="t"></button>'], // a reference reads all of it
+    [0, '<div id="t"><article>Pour</article></div><button aria-labelledby="t"></button>'],
+    [0, '<svg id="t"><text y="9">Pour</text></svg><button aria-labelledby="t"></button>'],
+  ], inBody);
+});
+
+test('text that Chromium leaves out of a name is a review, no text at all is a failure [ax]', () => {
+  const texts = [
+    '<a href="/tea"><article><h3>Tea</h3></article></a>',
+    '<a href="/tea"><header>Tea</header></a>',
+    '<a href="/tea"><figure><img src="a.png" alt="Tea"></figure></a>',
+    '<a href="/tea"><svg><text y="9">Tea</text></svg></a>',
+    '<a href="/tea"><i title="Tea"></i></a>',
+    '<a href="/tea" title="Tea">&nbsp;</a>', // the blank text wins over the tooltip
+    '<a href="/tea" title="Tea"><b><br></b></a>',
+    '<span role="link" tabindex="0"><aside>Tea</aside></span>',
+  ];
+  const empty = ['<a href="/tea"></a>', '<a href="/tea"><article><img src="a.png" alt=""></article></a>', '<a href="/tea">&nbsp;</a>', '<a href="/tea"><article hidden>Tea</article></a>'];
+  const named = ['<a href="/tea" title="Tea"> <i></i> </a>', '<a href="/tea" title="Tea"><i hidden>&nbsp;</i></a>', '<a href="/tea" aria-label="Tea">&nbsp;</a>', '<a href="/tea">&nbsp;<img src="a.png" alt="Tea"></a>', '<a href="/tea" title="Tea"><article>Cup</article></a>'];
+  const rows = (review, fail) => [...texts.map((m) => [review, m]), ...empty.map((m) => [fail, m]), ...named.map((m) => [0, m])];
+  check('link-name-missing', rows(1, 0), { ...inBody, as: 'review' });
+  check('link-name-missing', rows(0, 1), { ...inBody, as: 'fail' });
+  const buttons = [
+    [1, '<button><nav>Pour</nav></button>'], [1, '<div role="button" tabindex="0"><figure>Pour</figure></div>'],
+    [1, '<button title="Pour">&nbsp;</button>'], [0, '<button></button>'],
+  ];
+  check('button-name-missing', buttons, { ...inBody, as: 'review' });
+  check('button-name-missing', buttons.map(([n, m]) => [1 - n, m]), { ...inBody, as: 'fail' });
+});
+
+test('a report keeps review and failure of one key apart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    writeFileSync(join(dir, 'p.html'), body('<a href="/a"></a><a href="/b"><article>Tea</article></a>'));
+    const run = (script, ...args) => execFileSync('node', [join(SCRIPTS, script), ...args], { cwd: dir, stdio: 'pipe' });
+    run('static-audit.mjs', '--output', 'audit.json', 'p.html');
+    const { findings, remediation } = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    const links = findings.filter((f) => f.key === 'link-name-missing');
+    assert.deepEqual(links.map((f) => f.check ?? 'fail').sort(), ['fail', 'review']);
+    // A static scan ran no browser: it says what it could not confirm, never what Chromium computes.
+    const unsure = links.find((f) => f.check === 'review');
+    assert.match(unsure.description, /static scan.*screen reader/s);
+    assert.doesNotMatch(`${unsure.title} ${unsure.description} ${unsure.fix}`, /Chromium/);
+    assert.equal(remediation.filter((r) => r.key === 'link-name-missing').length, 1);
+    run('generate-report.mjs', 'audit.json', '--output', 'report.html', '--agent-output', 'task.json');
+    const html = readFileSync(join(dir, 'report.html'), 'utf8');
+    assert.doesNotMatch(html, /Chromium gives|Chromium computes|Chromium 未提供|Chromium 算不出/);
+    for (const [id, title] of [['fg-link-name-missing', 'Link may not have an accessible name'], ['fg-link-name-missing--2', 'Link has text or a tooltip']]) {
+      assert.ok(html.split(`id="${id}-title"`)[1]?.split('</h')[0].includes(title), `${id}: ${title}`);
+    }
+    const { items } = JSON.parse(readFileSync(join(dir, 'task.json'), 'utf8'));
+    assert.deepEqual(items.filter((i) => i.key === 'link-name-missing').map((i) => i.status).sort(), ['fix', 'verify']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('anything exposed as a link needs a name [ax]', () => {
+  check('link-name-missing', [
+    [1, '<a onclick="pour()"></a>'],
+    [1, '<span role="link" tabindex="0"></span>'],
+    [0, '<a href="/tea" role="button"></a>'], // a button, reported below
+    [0, '<a onclick="pour()">Pour</a>'],
+    [0, '<a onclick="pour()" role="button">Pour</a>'],
+    [0, '<a onclick="pour()" role="none"></a>'],
+    [0, '<a id="top"></a>'],
+    [0, '<a tabindex="0"></a>'],
+  ], inBody);
+  check('button-name-missing', [
+    [1, '<a href="/tea" role="button"></a>'],
+    [0, '<a href="/tea" role="button">Tea</a>'],
+    [0, '<button role="presentation" disabled></button>'], // cannot be focused, so the role holds
+    [1, '<button role="presentation"></button>'],
+  ], inBody);
+});
+
+test('an empty label is the label: title and placeholder do not step in [ax]', () => {
+  const rows = [
+    [1, '<label><input placeholder="Cup"></label>'],
+    [1, '<label for="cup"><i></i></label><input id="cup" title="Cup">'],
+    [1, '<label for="cup" hidden>Cup</label><input id="cup" placeholder="Cup">'],
+    [1, '<label><input type="search" placeholder="Cup"></label>'],
+    [0, '<label><input aria-label="Cup" placeholder="Cup"></label>'],
+    [0, '<label for="pot"></label><input id="cup" placeholder="Cup">'],
+  ];
+  check('input-label-missing', [ // a label on screen names its field even inside an aria-hidden or inert container
+    [0, '<div aria-hidden="true"><label for="cup">Cup</label></div><input id="cup">'],
+    [0, '<div inert><label for="cup">Cup</label></div><input id="cup">'],
+    [1, '<label for="cup" aria-hidden="true">Cup</label><input id="cup">'],
+    [1, '<div aria-hidden="true" style="display:none"><label for="cup">Cup</label></div><input id="cup">'],
+  ], inBody);
+  check('input-label-missing', rows, inBody);
+  check('input-label-weak', rows.map(([, markup], i) => [i === 5 ? 1 : 0, markup]), inBody); // one finding, not both
+});
+
+test('a <label> names a <button> too, but not a link or a div [ax]', () => {
+  check('button-name-missing', [
+    [0, '<label for="go">Pour</label><button id="go"></button>'],
+    [0, '<label>Pour <button></button></label>'],
+    [1, '<label for="go"></label><button id="go"></button>'],
+    [1, '<label for="go">Pour</label><div role="button" id="go"></div>'],
+  ], inBody);
+  check('link-name-missing', [[1, '<label for="go">Pour</label><a href="/tea" id="go"></a>']], inBody);
+});
+
+test('role=list on a list changes nothing: its children are still judged', () => {
+  check('list-non-li-child', [
+    [1, '<ul role="list"><a href="/tea">Tea</a></ul>'],
+    [0, '<ul role="list"><li>Tea</li></ul>'],
+    [0, '<ul role="menu"><a href="/tea" role="menuitem">Tea</a></ul>'],
+    [0, '<ul><li role="cup">Tea</li></ul>'], // an unknown role changes nothing [ax]
+    [1, '<ul role="cup"><div>Tea</div></ul>'],
+    [1, '<ul><li role="group">Tea</li></ul>'],
+  ], inBody);
+});
+
+test('unresolved expressions in .html templates mean cannot tell, never missing', () => {
+  check('html-lang-missing', [[0, '<html <?php language_attributes(); ?>><title>x</title>']]);
+  check('html-lang-invalid', [[0, '<html lang="<?= $lang ?>"><title>x</title>'], [0, '<html lang="{{ lang }}"><title>x</title>']]);
+  check('document-title-missing', [[0, '<title><?php echo $a->b; ?></title>'], [0, '<title><%= title %></title>']], inHead);
+  check('button-name-missing', [[0, '<button><?= $label ?></button>'], [0, '<button :aria-label="label"></button>'], [0, '<button v-text="label"></button>'], [1, '<button :class="look"></button>']], inBody);
+  check('image-alt-missing', [[0, '<img src="a.png" <%= attrs %>>'], [0, '<img src="a.png" [alt]="name">']], inBody);
+});
+
+test('component files: values in braces, spreads and components mean cannot tell', () => {
+  const jsx = (markup) => `export const X = (props) => (<main>${markup}</main>);\n`;
+  check('input-label-missing', [
+    [0, '<input onChange={(e) => set(e.target.value)} aria-label="Cup" />'], // `>` inside braces
+    [1, '<input onChange={(e) => set(e.target.value)} />'],
+    [0, '<label htmlFor="cup">Cup</label><input id="cup" />'],
+    [0, '<input {...field} />'],
+    [0, '<Input label="Cup" />'],
+    [1, '<input type="text" name="cup" />'],
+  ], { wrap: jsx, ext: 'jsx' });
+  check('list-non-li-child', [[0, '<ul role={kind}><div /></ul>'], [1, '<ul><div /></ul>']], { wrap: jsx, ext: 'jsx' });
+  check('image-alt-missing', [[0, '<img src={a} alt={name} />'], [1, '<img src={a} />'], [0, '<img {...rest} />']], { wrap: jsx, ext: 'jsx' });
+  check('button-name-missing', [
+    [0, '<button aria-label={label}><svg /></button>'],
+    [0, '<button>{label}</button>'],
+    [1, '<button onClick={() => go()}><svg /></button>'],
+    [1, '<button aria-label={""}><svg /></button>'],
+    [0, '<button children="Pour" />'],
+  ], { wrap: jsx, ext: 'jsx' });
+  const vue = { wrap: (markup) => `<template><div>${markup}</div></template>`, ext: 'vue' };
+  check('image-alt-missing', [[0, '<img src="a.png" :alt="name">'], [1, '<img src="a.png">']], vue);
+  check('link-name-missing', [[0, '<a href="/tea" v-html="name"></a>'], [1, '<a href="/tea"></a>']], vue);
+  check('list-non-li-child', [
+    [0, '<ul><template v-for="tea in teas"><li>{{ tea }}</li></template></ul>'], // <template> renders its children
+    [1, '<ul><div>Tea</div></ul>'],
+  ], vue);
+});
+
+test('hostile input: the model stays linear and never overflows the stack', async () => {
+  const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
+  const shapes = {
+    'deep nesting': (n) => '<div>'.repeat(n),
+    'nested named controls': (n) => '<b role=button>'.repeat(n),
+    'unclosed attribute': (n) => '<img src=x '.repeat(n),
+    'unclosed raw text': (n) => '<title></textarea>'.repeat(n),
+    'block starts inside an open button': (n) => `<p><button>${'<span><div>'.repeat(n / 2)}`,
+    'descendant selector over deep nesting': (n) => `<style>.z .b{display:none}</style>${'<div class=b>'.repeat(n)}`,
+    'repeated classes in one selector': (n) => `<style>${'.a>.a .a .a .a .z{display:none}'.repeat(20)}</style>${'<div class="a z">'.repeat(n)}`,
+    'long class lists': (n) => `<style>${'.q.zz{display:none}'.repeat(n / 4)}</style>${`<p class="${Array.from({ length: n / 20 }, (_, i) => `c${i}`).join(' ')} q">x`.repeat(10)}`,
+    'one rule per element': (n) => `<style>${'.b{display:none}'.repeat(n / 2)}</style>${'<p class=b>x'.repeat(n / 2)}`,
+    'expression openers': (n) => '{{</ <?php '.repeat(n),
+    'svg breakouts': (n) => '<svg><g><p>'.repeat(n / 2),
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const cost = (n) => {
+      const page = shape(n);
+      return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(page); return performance.now() - t; }));
+    };
+    const small = cost(20000), big = cost(80000); // 4x input: linear is ~4x, quadratic ~16x
+    assert.ok(big < Math.max(small, 20) * 9, `${name}: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
+  }
+  const nested = (n) => { const jsx = '<a b={'.repeat(n) + '}/>'.repeat(n); return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
+  const small = nested(20000), big = nested(80000);
+  assert.ok(big < Math.max(small, 20) * 9, `nested brace values: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
+  const page = '<div><a href="#">Tea</a><img src=x alt=y></div>\n'.repeat(5e6 / 48);
+  assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48), 'a 5 MB page is read whole');
+});
+
+// Passes per category for one file: a pass is a claim too.
+function passes(markup, ext = 'html') {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-pass-'));
+  try {
+    writeFileSync(join(dir, `p.${ext}`), markup);
+    execFileSync('node', [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', '.'], { cwd: dir, stdio: 'pipe' });
+    const { summary } = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    return Object.fromEntries(summary.categories.map((c) => [c.id, c.pass]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a name that only an expression can supply is not counted as a pass', () => {
+  const added = (wrap, ext) => { const base = passes(wrap(''), ext); return (m) => { const now = passes(wrap(m), ext); return Object.fromEntries(Object.keys(now).map((k) => [k, now[k] - base[k]])); }; };
+  const vue = added((m) => `<template><div>${m}</div></template>`, 'vue');
+  const jsx = added((m) => `export const C = ({ label, src }) => <div>${m}</div>;`, 'jsx');
+  assert.equal(vue('<button :aria-label="label"></button>').keyboard, 0);
+  assert.equal(vue('<button>{{ label }}</button>').keyboard, 0);
+  assert.equal(vue('<button v-text="label"></button>').keyboard, 0);
+  assert.equal(vue('<button>Save {{ count }}</button>').keyboard, 1);
+  assert.equal(vue('<button :title="tip">Save</button>').keyboard, 1);
+  assert.equal(jsx('<button aria-label={label} />').keyboard, 0);
+  assert.equal(jsx('<button>{label}</button>').keyboard, 0);
+  assert.equal(jsx('<button aria-label="Close" />').keyboard, 1);
+  assert.equal(jsx('<a href="/x">{label}</a>').screenreader, 0);
+  assert.equal(jsx('<a href="/x">Prices</a>').screenreader, 1);
+  assert.equal(jsx('<img src={src} alt={label} />').screenreader, 0);
+  assert.equal(jsx('<img src={src} alt="A red teapot" />').screenreader, 1);
+  assert.equal(jsx('<iframe src={src} title={label} />').screenreader, 0);
+  assert.equal(jsx('<input aria-label={label} />').forms, 0);
+  assert.equal(jsx('<input aria-label="Email" />').forms, 1);
+  assert.equal(vue('<label for="q">{{ label }}</label><input id="q">').forms, 0);
+  assert.equal(vue('<label for="q">Email</label><input id="q">').forms, 1);
+  // A reference is only as good as what it points at.
+  for (const [kind, markup] of [['keyboard', '<button aria-labelledby="t"></button>'], ['forms', '<input aria-labelledby="t">'], ['screenreader', '<a href="/x" aria-labelledby="t"></a>'], ['screenreader', '<iframe src="/x" aria-labelledby="t"></iframe>']]) {
+    assert.equal(vue(`<span id="t">{{ label }}</span>${markup}`)[kind], 0, `vue ${markup}`);
+    assert.equal(jsx(`<span id="t">{label}</span>${markup.replace('></iframe>', ' />').replace('<input aria-labelledby="t">', '<input aria-labelledby="t" />')}`)[kind], 0, `jsx ${markup}`);
+    assert.equal(vue(`<span id="t">Trips</span>${markup}`)[kind], 1, `static ${markup}`);
+  }
+  // A hidden target may name, but only with words of its own.
+  assert.equal(vue('<span id="t" hidden>{{ label }}</span><button aria-labelledby="t"></button>').keyboard, 0);
+  assert.equal(vue('<span id="t" style="display:none">{{ label }}</span><input aria-labelledby="t">').forms, 0);
+  assert.equal(jsx('<span id="t" hidden>{label}</span><a href="/x" aria-labelledby="t"></a>').screenreader, 0);
+  assert.equal(vue('<span id="t" hidden>Save</span><button aria-labelledby="t"></button>').keyboard, 1);
+  assert.equal(jsx('<button>{format({ label })}</button>').keyboard, 0);
+  assert.equal(jsx('<button>{items.map((i) => ({ ...i }))}</button>').keyboard, 0);
+  assert.equal(jsx('<button>Save {format({ label })}</button>').keyboard, 1);
+});
+
+test('an element is scored by its role, named or not', () => {
+  const page = (m) => passes(body(`<h1>Tea</h1>${m}`));
+  const [named, link, custom] = [page('<a href="#x" role="button">Save</a>'), page('<a href="/x">Prices</a>'), page('<span role="button" tabindex="0">Save</span>')];
+  assert.equal(named.keyboard, 1);
+  assert.equal(named.screenreader, page('').screenreader, 'a link with a button role is not a link pass');
+  assert.equal(link.screenreader, page('').screenreader + 1);
+  assert.equal(custom.keyboard, 1);
+  assert.equal(page('<span role="link" tabindex="0">Prices</span>').screenreader, page('').screenreader + 1);
+  check('button-name-missing', [[1, '<a href="#x" role="button"></a>'], [0, '<a href="#x" role="button">Save</a>']], inBody);
+  const asLink = page('<button role="link">Trips</button>');
+  assert.equal(asLink.keyboard, 0);
+  assert.equal(asLink.screenreader, page('').screenreader + 1);
+  check('link-name-missing', [[1, '<button role="link"></button>'], [0, '<button role="link">Trips</button>']], inBody);
+  check('button-name-missing', [[0, '<button role="link"></button>'], [1, '<button role="tab"></button>']], inBody);
+});
+
+const auditOf = (css, body = '<button id="probe"></button>') => {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-cascade-'));
+  try {
+    writeFileSync(join(dir, 'a.html'), `<!doctype html><html lang="en"><head><title>t</title><style>${css}</style></head><body><main><h1>x</h1>${body}</main></body></html>`);
+    // A small heap: storing every selector times every declaration ran out of memory.
+    execFileSync(process.execPath, ['--max-old-space-size=512', join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', '.'], { cwd: dir, stdio: 'pipe', timeout: 30000 });
+    const audit = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    return { button: audit.findings.filter((f) => f.key === 'button-name-missing').map((f) => f.check), keyboard: audit.summary.categories.find((c) => c.id === 'keyboard'), findings: audit.findings, categories: audit.summary.categories };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('repeated declarations in one rule are read in full, whatever their number', () => {
+  const many = `${'b,'.repeat(20000)}b{${'display:block;'.repeat(3000)}}`; // 60 million pairs
+  // The rule after the heavy one still decides, as in the browser.
+  assert.deepEqual(auditOf(`#probe{display:none}${many}#probe{display:block}`).button, ['fail']);
+  assert.deepEqual(auditOf(`#probe{display:block}${many}#probe{display:none}`).button, []);
+  const named = auditOf(`#probe::before{content:"Reserve"}${many}#probe::before{content:none}`);
+  assert.deepEqual(named.button, ['fail']);
+  assert.equal(named.keyboard.pass, 0);
+  // Only one block is merged. The same selector under another condition, in a nested block or in
+  // another stylesheet is another rule: a name or a box that one width takes away stays uncertain.
+  const narrow = '@media (max-width:699px){#probe::before{content:none}}@media (min-width:700px){#probe::before{content:"Reserve"}}';
+  const byWidth = auditOf(`#probe::before{content:"Reserve"}${narrow}`);
+  assert.deepEqual(byWidth.button, ['review']);
+  assert.equal(byWidth.keyboard.pass, 0);
+  assert.deepEqual(auditOf('#probe{display:none}@media (min-width:700px){#probe{display:block}}@media (max-width:699px){#probe{display:none}}').button, ['fail']);
+  assert.deepEqual(auditOf('#probe{display:none}</style><style media="(min-width:700px)">#probe{display:block}</style><style media="(max-width:699px)">#probe{display:none}').button, ['fail']);
+  assert.deepEqual(auditOf('#probe{display:none}#probe{display:block}#probe{display:none}').button, []);
+  // Within one rule the last declaration wins, and an important one beats it.
+  assert.deepEqual(auditOf('#probe{display:none;display:block}').button, ['fail']);
+  assert.deepEqual(auditOf('#probe{display:none!important;display:block}').button, []);
+});
+
+test('text shown only under a CSS condition is a review that claims nothing about the browser', () => {
+  // Chromium shows and names both ("Save"); the scan cannot know the condition holds.
+  const css = '.caption{display:none}@supports (display:grid){.caption{display:block}}';
+  const got = auditOf(css, '<button><span class="caption">Save</span></button><a href="/x"><span class="caption">Save</span></a>');
+  const names = got.findings.filter((f) => ['button-name-missing', 'link-name-missing'].includes(f.key));
+  assert.deepEqual(names.map((f) => f.check), ['review', 'review']);
+  for (const f of names) assert.doesNotMatch(`${f.title} ${f.description} ${f.fix}`, /Chromium|gives it no|computes no/, f.key);
+});
+
+test('a button exposed as a link is called a link in its finding, alone or beside a real link', () => {
+  const css = '.caption{display:none}@supports (display:grid){.caption{display:block}}';
+  const asLink = '<button role="link"><span class="caption">Save</span></button>';
+  const real = '<a href="/x"><span class="caption">Save</span></a>';
+  for (const body of [asLink, asLink + real, real + asLink, '<button role="link"></button>']) {
+    const links = auditOf(css, body).findings.filter((f) => f.key === 'link-name-missing');
+    assert.equal(links.length, body.includes('href') ? 2 : 1, body);
+    for (const f of links) assert.doesNotMatch(`${f.title} ${f.description} ${f.fix}`, /button/i, `${body}: ${f.title}`);
+  }
+});
+
+test('one block with very many different declarations is read up to the cap and not beyond', () => {
+  const block = (n) => `button::before{${Array.from({ length: n }, (_, i) => `content:attr(data-x${i})`).join(';')}}`;
+  const notice = (got) => got.findings.filter((f) => f.key === 'styles-not-read').length;
+  assert.equal(notice(auditOf(block(130000))), 0);
+  assert.equal(notice(auditOf(block(200001))), 1);
+});
+
+test('a later declaration the browser would drop as invalid does not replace the one before it', () => {
+  // Chromium ignores `display:hidden` and `content:bogus`, so the earlier value in the block holds.
+  // The scanner cannot tell valid from invalid; it keeps both and stays unsure, as it did before.
+  const span = '<button><span class="x">Save</span></button>';
+  assert.deepEqual(auditOf('.x{display:none}@media(min-width:700px){.x{display:block;display:hidden}}', span).button, ['review']);
+  assert.deepEqual(auditOf('@supports (display:block){#probe::before{content:"Save";content:bogus}}').button, ['review']);
+  // Values are compared as the model reads them, type included: words (the number 1) and the
+  // attribute list ["1"] are different values. Chromium drops `attr(1)` and reads "Save".
+  const typed = '@supports (display:block){#probe::before{content:"Save";content:attr(1)}}';
+  assert.deepEqual(auditOf(typed).button, ['review']);
+  const link = auditOf(typed, '<a id="probe" href="#ok"></a>').findings.filter((f) => f.key === 'link-name-missing').map((f) => f.check);
+  assert.deepEqual(link, ['review']);
+  assert.deepEqual(auditOf('#probe{display:none}@media(min-width:700px){#probe{display:block;display:hidden}}').button, ['fail']);
+});
+
+test('a stylesheet too large to read decides nothing: no element is hidden, named or passed by half of it', () => {
+  // 260,000 distinct rules, above the cap. Whatever comes first or last, the page gets no verdict from CSS.
+  const filler = Array.from({ length: 260000 }, (_, i) => `.k${i}{display:block}`).join('');
+  for (const css of [`#probe{display:none}${filler}#probe{display:block}`, `#probe{display:block}${filler}#probe{display:none}`, `#probe::before{content:"Reserve"}${filler}#probe::before{content:none}`]) {
+    const got = auditOf(css, '<button id="probe"></button><button>Save</button>');
+    assert.deepEqual(got.button, ['review'], 'the nameless button is a review, never hidden and never a fail');
+    assert.equal(got.keyboard.pass, 0, 'no pass while the styles are unread');
+    assert.deepEqual(got.findings.filter((f) => f.check === 'fail' && f.location.startsWith('a.html')), [], 'nothing in this file is a confirmed failure');
+    assert.match(got.findings.find((f) => f.key === 'button-name-missing').description, /stylesheet.*too large/i);
+  }
+  const notice = (got) => got.findings.filter((f) => f.key === 'styles-not-read');
+  const fails = (got) => got.categories.reduce((n, c) => n + c.fail, 0);
+  // The file says so itself, even when nothing else is found in it.
+  const quiet = auditOf(filler, '<p>Nothing to judge here.</p>');
+  assert.equal(notice(quiet).length, 1);
+  assert.equal(notice(quiet)[0].check, 'review');
+  assert.match(notice(quiet)[0].location, /^a\.html/);
+  // `hidden` is no proof either: a rule in the unread stylesheet may show the element.
+  const shown = auditOf(`#probe{display:block}${filler}`, '<button id="probe" hidden></button>');
+  assert.deepEqual(shown.button, ['review']);
+  // A check that counts on its own, without a finding, is no failure here.
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-cascade-'));
+  try {
+    writeFileSync(join(dir, 'a.html'), `<!doctype html><html><head><title>t</title><style>${filler}</style></head><body><main><h1>x</h1><p>text</p></main></body></html>`);
+    execFileSync(process.execPath, [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', '.'], { cwd: dir, stdio: 'pipe', timeout: 30000 });
+    const audit = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    assert.deepEqual(audit.findings.filter((f) => f.key === 'html-lang-missing').map((f) => f.check), ['review']);
+    assert.equal(audit.summary.categories.find((c) => c.id === 'screenreader').fail, 0, 'the count agrees with the findings');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  // The cap counts stored entries only: a rule that is skipped does not fill it.
+  const full = Array.from({ length: 200000 }, (_, i) => `.k${i}{display:block}`).join('');
+  const atCap = auditOf(`${full}b{content:none}`);
+  assert.deepEqual(atCap.button, ['fail']);
+  assert.equal(notice(atCap).length, 0);
+});

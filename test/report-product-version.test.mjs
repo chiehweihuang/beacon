@@ -44,7 +44,7 @@ test('fallback path: no plugin manifest in the ancestor chain -> renders nothing
     // Isolate the script and its presentation dependencies away from any .claude-plugin/
     // ancestor -- os.tmpdir()'s own ancestry never contains one.
     cpSync(REPORT, join(dir, 'generate-report.mjs'));
-    for (const name of ['jurisdictions', 'report-components', 'report-styles', 'report-interactions']) {
+    for (const name of ['jurisdictions', 'report-components', 'report-styles', 'report-interactions', 'report-readers']) {
       cpSync(resolve(ROOT, `core/scripts/${name}.mjs`), join(dir, `${name}.mjs`));
     }
     const audit = join(dir, 'audit.json');

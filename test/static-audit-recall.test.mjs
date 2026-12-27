@@ -65,7 +65,8 @@ test('accname: role=button / role=link elements are checked like native ones', (
   assert.equal(n(`<div role="button" tabindex="0">${svg}<div id="x"></div></div>`, 'button-name-missing'), 1);
   assert.equal(n(`<div role="button" tabindex="0">${svg}Menu</div>`, 'button-name-missing'), 0);
   assert.equal(n(`<div role="button" aria-label="Menu">${svg}</div>`, 'button-name-missing'), 0);
-  assert.equal(n(`<div role="button" aria-labelledby="lbl">${svg}</div>`, 'button-name-missing'), 0);
+  assert.equal(n(`<span id="lbl">Menu</span><div role="button" aria-labelledby="lbl">${svg}</div>`, 'button-name-missing'), 0);
+  assert.equal(n(`<div role="button" aria-labelledby="lbl">${svg}</div>`, 'button-name-missing'), 1, 'a dangling reference names nothing');
   assert.equal(n('<span role="link" tabindex="0"><i></i></span>', 'link-name-missing'), 1);
   assert.equal(n('<span role="link" tabindex="0">Docs</span>', 'link-name-missing'), 0);
   assert.equal(n('<div role="button" aria-hidden="true"></div>', 'button-name-missing'), 0);

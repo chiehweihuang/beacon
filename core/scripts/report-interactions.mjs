@@ -81,6 +81,26 @@ export const REPORT_INTERACTIONS = `
     if (!scheduled) { scheduled = true; requestAnimationFrame(updateCurrent); }
   }, { passive: true });
   updateCurrent();
+  /* Handoff: copy what is shown in the active language; if copying fails, select it instead. */
+  document.querySelectorAll('[data-copy]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var lang = document.body.dataset.activeLang === 'en' ? 'en' : 'zh';
+      var pre = document.getElementById(btn.dataset.copy);
+      var source = pre.querySelector('.lang-' + lang) || pre;
+      var status = document.getElementById('copy-status');
+      function done(){ status.textContent = lang === 'en' ? 'Copied.' : '已複製。'; }
+      function failed(){
+        pre.closest('details').open = true;
+        getSelection().selectAllChildren(source);
+        status.textContent = lang === 'en' ? 'Could not copy automatically. The text is selected: press Ctrl+C or Command+C.' : '無法自動複製，文字已經選好，請按 Ctrl+C 或 Command+C。';
+      }
+      try { navigator.clipboard.writeText(source.textContent).then(done, failed); } catch (e) { failed(); }
+    });
+  });
+  document.querySelectorAll('[data-print-summary]').forEach(function(btn){
+    btn.addEventListener('click', function(){ document.body.dataset.print = 'summary'; window.print(); });
+  });
+  window.addEventListener('afterprint', function(){ delete document.body.dataset.print; });
   var printState;
   window.addEventListener('beforeprint', function(){
     if (printState) return;

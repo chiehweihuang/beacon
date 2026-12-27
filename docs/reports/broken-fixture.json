@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "date": "2026-09-12",
+    "date": "2026-12-26",
     "scope": "beacon-golden-fixture",
     "standard": "WCAG 2.2 AA static baseline",
     "jurisdictions": [
@@ -13,7 +13,7 @@
     ],
     "platform": "Web",
     "tool_version": "beacon codex static baseline",
-    "engine_fingerprint": "beacon-static-audit@19+ruleset.bde99ddc0571",
+    "engine_fingerprint": "beacon-static-audit@21+ruleset.bde99ddc0571",
     "confidence_level": "medium",
     "requires_live_audit": true,
     "audit_tier": "Tier 1 (static file scan only)",
@@ -64,6 +64,7 @@
     "critical": 13,
     "warnings": 2,
     "tips": 4,
+    "skipped_hidden_by_css": 2,
     "unverifiable": 6,
     "categories": [
       {
@@ -379,7 +380,7 @@
       "title": "Input is named only by title or placeholder, not a persistent visible label",
       "affected_users": "Screen-reader, voice-control, and cognitive disability users",
       "location": "test/golden/dirty.html:11",
-      "description": "The input has an accessible name (title or placeholder), so it is not nameless, but neither is a visible label that persists once the field has content.",
+      "description": "The field is labelled only by its placeholder. The hint disappears as soon as the user types and is often low-contrast; screen readers usually still announce the placeholder, so the field is not nameless.",
       "fix": "Add a visible <label for=\"...\"> (or wrap the input in one) so the label persists once the user starts typing.",
       "code_before": "<button></button>\n<input type=\"text\" name=\"q\" placeholder=\"Search\">\n<input type=\"text\" name=\"r\">",
       "check": "review",
@@ -412,7 +413,7 @@
       "affected_users": "Low-vision users who pinch-zoom, and mobile users",
       "location": "test/golden/dirty.html:2",
       "description": "The viewport meta tag prevents zoom (user-scalable=no), so users cannot enlarge text.",
-      "fix": "Remove user-scalable=no and any maximum-scale below 5; use content=\"width=device-width, initial-scale=1\".",
+      "fix": "Remove user-scalable=no and any maximum-scale below 2; use content=\"width=device-width, initial-scale=1\".",
       "code_before": "<!DOCTYPE html><html><head><title></title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no\">\n</head><body><div id=\"content\">",
       "check": "fail",
       "action": "direct-fix"
@@ -702,7 +703,7 @@
       "title": "Viewport meta disables zoom",
       "location": "test/golden/dirty.html:2",
       "wcag": "WCAG 2.2: 1.4.4 Resize Text",
-      "fix": "Remove user-scalable=no and any maximum-scale below 5; use content=\"width=device-width, initial-scale=1\"."
+      "fix": "Remove user-scalable=no and any maximum-scale below 2; use content=\"width=device-width, initial-scale=1\"."
     },
     {
       "priority": "P2",

@@ -258,11 +258,9 @@ test('pass evidence is positive: suppression heuristics and empty labels do not 
 </main>`);
   const { audit } = run({ html, args: ['--date', '2020-01-01'] });
   // Neither the alt-less-img link (now a link-name fail, since an img without alt names
-  // nothing) nor the data-alt image may add a pass. Only the wrapped img is flagged: data-alt= also suppresses the FAIL detector (`\balt=`
-  // matches inside data-alt) — a pre-existing detector blind spot, out of scope here; the
-  // invariant under test is that a suppressed fail never becomes a pass.
+  // nothing) nor the data-alt image may add a pass. Both images are flagged: data-alt is not alt.
   assert.equal(cat(audit, 'screenreader').pass, base, 'img-wrap link and data-alt img must not add passes');
-  assert.equal(audit.findings.filter((f) => f.key === 'image-alt-missing').length, 1);
+  assert.equal(audit.findings.filter((f) => f.key === 'image-alt-missing').length, 2);
   // An empty aria-label is not name evidence (accname falls through to content): the empty
   // button is a caught keyboard failure, never a pass.
   assert.equal(cat(audit, 'keyboard').pass, 0, 'empty aria-label is not name evidence');
