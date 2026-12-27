@@ -119,7 +119,8 @@ function readDeclaration(source) {
 
 const MAX_COMPOUNDS = 8;
 const MAX_SELECTOR = 1000; // characters
-const NAME = String.raw`(?:[\w-]|[^\x00-\x7F]|\\[0-9a-f]{1,6}\s?|\\[^\n0-9a-f])+`;
+// A hex escape takes every digit it can (six at most), and only an ASCII space ends it (a no-break space is a name character), so a name reads one way only and a failed match does not retry each split.
+const NAME = String.raw`(?:[\w-]|[^\x00-\x7F]|\\(?:[0-9a-f]{6}|[0-9a-f]{1,5}(?![0-9a-f]))[ \t\r\n\f]?|\\[^\n0-9a-f])+`;
 const SELECTOR_TOKEN = new RegExp(String.raw`(\s*[>+~]\s*|\s+)|([*&])|([.#]?)(${NAME})|\[\s*(${NAME})\s*(\]|[~|^$*]?=)|(::?)([\w-]+)(\(?)`, 'iy');
 const ATTRIBUTE_REST = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]"'])*\]/y;
 // A selector list with a pseudo class or element the browser does not know is dropped as a whole.
@@ -332,7 +333,7 @@ function buildCascade(sheets, nodeCount) {
   }
   let budget = MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE;
   const fits = (el, c) => {
-    budget -= 1 + c.classes.length;
+    budget -= 1 + c.classes.length + c.attrs.length;
     return budget > 0 && (!c.tag || c.tag === el.tag) && (c.id === null || el.attrs.get('id') === c.id)
       && c.attrs.every((a) => el.attrs.has(a)) && c.classes.every((k) => classesOf(el).has(k));
   };
@@ -349,7 +350,8 @@ function buildCascade(sheets, nodeCount) {
     }
     return false;
   };
-  return index.size === 0 ? null : (el) => {
+  if (index.size === 0) return null;
+  const match = (el) => {
     const found = [];
     const id = el.attrs.get('id');
     for (const key of [id && `#${id}`, ...[...classesOf(el)].map((k) => `.${k}`), el.tag, '*']) {
@@ -361,6 +363,8 @@ function buildCascade(sheets, nodeCount) {
     }
     return found.sort((x, y) => x.order - y.order);
   };
+  match.spent = () => budget <= 0;
+  return match;
 }
 
 // Winning display/visibility for one element, and what its pseudo-elements add to a name.
@@ -629,11 +633,23 @@ function markHidden(nodes, sheets, components) {
   // A component's classes are usually toggled at run time, so only its inline state counts.
   const css = components ? [] : sheets.filter((s) => !s.type || /^\s*text\/css\s*$/i.test(s.type));
   const built = css.length ? buildCascade(css, nodes.length) : null;
-  const cascade = built === TOO_LARGE ? null : built;
+  if (built && built !== TOO_LARGE && resolveAll(nodes, built, false, isSet, components)) return false;
+  // Too large to index, or matching ran out of steps part way: read the page again without the stylesheet.
+  resolveAll(nodes, null, !!built, isSet, components);
+  return !!built;
+}
+
+// false: the cascade ran out of steps, and what it marked so far covers only part of the page.
+function resolveAll(nodes, cascade, unread, isSet, components) {
+  const counted = [];
   for (const el of nodes) {
     const up = el.parent || el.host;
     // With the stylesheet unread, `hidden` proves nothing: one of its rules may show the element.
-    const own = resolveHiding(el, cascade, isSet(el, 'hidden') && built !== TOO_LARGE);
+    const own = resolveHiding(el, cascade, isSet(el, 'hidden') && !unread);
+    if (cascade && cascade.spent()) { // take back the generated content counted so far
+      for (const [seen, kind] of counted) if (kind === ICON) seen.icons -= 1; else if (kind === UNSURE) seen.unsureText -= 1; else { seen.text -= 1; seen.generated -= 1; }
+      return false;
+    }
     // A page that hides its whole <html> or <body> shows it again from a script.
     if ((el.tag === 'html' || el.tag === 'body') && !el.foreign && !el.attrs.has('hidden')) { own.gone = own.byCss = false; own.visibility = ''; }
     el.unrendered = (!!up && up.unrendered) || own.gone
@@ -645,9 +661,12 @@ function markHidden(nodes, sheets, components) {
     el.unsure = own.unsure || (components && ['hidden', 'inert'].some((name) => el.attrs.has(name) && !isSet(el, name)));
     el.unsureIn = el.unsure ? el : up && up.unsureIn;
     if (VOID.has(el.tag) || RAW.has(el.tag) || el.tag === 'select' || el.foreign) continue;
-    for (const kind of own.generated) if (kind === ICON) el.icons += 1; else if (kind === UNSURE) el.unsureText += 1; else if (kind === WORDS) { el.text += 1; el.generated += 1; }
+    for (const kind of own.generated) {
+      if (kind === ICON) el.icons += 1; else if (kind === UNSURE) el.unsureText += 1; else if (kind === WORDS) { el.text += 1; el.generated += 1; } else continue;
+      counted.push([el, kind]);
+    }
   }
-  return built === TOO_LARGE;
+  return true;
 }
 
 const ROLES = new Set(words('alert alertdialog application article banner blockquote button caption cell checkbox code columnheader combobox complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic grid gridcell group heading img image insertion link list listbox listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript suggestion superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem'));

@@ -655,6 +655,31 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   const nested = (n) => { const jsx = '<a b={'.repeat(n) + '}/>'.repeat(n); return Math.min(...[1, 2, 3].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const small = nested(20000), big = nested(80000);
   assert.ok(big < Math.max(small, 20) * 9, `nested brace values: ${small.toFixed(0)} ms -> ${big.toFixed(0)} ms for 4x input`);
+  // A selector within the length limit: `\aaaaaa` must read one way only, or an unclosed `[` retries every split.
+  const selector = (css) => { const t = performance.now(); const page = parsePage(`<style>${css}{display:none}</style><p>Tea</p>`); return [performance.now() - t, page]; };
+  for (const k of [9, 140]) {
+    const [ms] = selector('[' + '\\aaaaaa'.repeat(k));
+    assert.ok(ms < 300, `unclosed attribute selector of ${k} escapes: ${ms.toFixed(0)} ms`);
+  }
+  // A no-break space is a name character, not the space that ends an escape: it must not be both.
+  for (const k of [18, 300]) {
+    const [ms] = selector('[' + '\\a\u00a0'.repeat(k));
+    assert.ok(ms < 300, `unclosed attribute selector of ${k} escapes with no-break spaces: ${ms.toFixed(0)} ms`);
+  }
+  assert.equal(selector('.\\74 ea\\aaaaaab,[\\64 ata-x\\=],.' + '\\aaaaaa'.repeat(140))[1].stylesUnread, false, 'escaped names still read');
+  assert.deepEqual(parsePage('<style>.\\74 ea,[\\64 ata-x],.\\000074eb{display:none}</style><p class="tea">Tea</p><b data-x>Cup</b><i>Pot</i><u class="teb">Jug</u>').elements.filter((el) => el.hidden).map((el) => el.tag), ['p', 'b', 'u'], 'escaped class and attribute names still match');
+  // Attribute tests are matching work too: many attribute selectors over many elements must spend the step budget.
+  const heavy = (n) => `<style>${Array.from({ length: n }, (_, i) => '[a]'.repeat(300) + `[b${i}]{display:none}`).join('')}.late{display:block}</style>${'<div a>y</div>'.repeat(n)}`;
+  const attributes = (n) => { const t = performance.now(); parsePage(heavy(n)); return performance.now() - t; };
+  // Out of steps, the rest of the sheet is unread: a later rule may show what `hidden` or an earlier rule hides, so the page says so and hides nothing by CSS.
+  const spent = parsePage(`${heavy(2000)}<p hidden class="late"><button>Tea</button></p><style>.x::before{content:"Cup"}</style><button class="x"></button>`);
+  assert.equal(spent.stylesUnread, true, 'a spent step budget is reported like a stylesheet too large to read');
+  assert.equal(spent.elements.filter((el) => el.tag === 'button' && el.hidden).length, 0, 'and `hidden` is not trusted');
+  assert.equal(spent.elements.filter((el) => el.generated).length, 0, 'and no name comes from generated content');
+  assert.equal(spent.elements.find((el) => el.tag === 'button').text, 1, 'while real text stays counted');
+  assert.equal(parsePage(heavy(20)).stylesUnread, false, 'a small sheet is read');
+  const fewRules = attributes(500), manyRules = attributes(2000);
+  assert.ok(manyRules < Math.max(fewRules, 100) * 9, `attribute selectors: ${fewRules.toFixed(0)} ms -> ${manyRules.toFixed(0)} ms for 4x rules and elements`);
   // In component code `<a<a<a` is a run of comparisons: each `<` must not rescan to the end of the file.
   const compared = (n) => { const jsx = '<a'.repeat(n); return Math.min(...[1, 2].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const few = compared(5000), many = compared(20000);

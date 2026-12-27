@@ -41,7 +41,8 @@
   file. If another pair would exceed the limit, it ignores the file’s `<style>` blocks and the
   `hidden` attribute when checking visibility and accessible names. Inline styles still affect
   visibility. The scanner issues a `styles-not-read` notice, counts no passes for that file and
-  reports would-be failures as reviews with an explanation.
+  reports would-be failures as reviews with an explanation. The same happens when matching
+  selectors against elements runs out of its step budget part way through a file.
 - **Static checks for button and link names**: the review for a button or link whose name
   could not be confirmed says so, instead of saying what Chromium computes. A `<button role="link">`
   is called a link.
