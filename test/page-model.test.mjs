@@ -915,3 +915,21 @@ test('a class name that ends in a non-ASCII space: the finding names the visible
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// An escaped backslash then a plain space: `.a\\ ` hides class `a\`, and a later rule shows the container again.
+// The visible unnamed button on line 3 must be reported, in the audit and in the agent task.
+test('a later rule shows what an escaped-backslash class hides: the visible button is reported', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'beacon-page-'));
+  try {
+    writeFileSync(join(dir, 'p.html'), '<!doctype html><html lang="en"><head><title>Tea</title><style>.a\\\\ {display:none}.keep{display:block}</style></head><body><main><h1>Tea</h1>\n<div class="a\\ keep">\n<button id="probe"></button></div>\n<button id="other">Go</button></main></body></html>');
+    execFileSync('node', [join(SCRIPTS, 'static-audit.mjs'), '--output', 'audit.json', 'p.html'], { cwd: dir, stdio: 'pipe' });
+    const audit = JSON.parse(readFileSync(join(dir, 'audit.json'), 'utf8'));
+    assert.deepEqual(audit.findings.filter((f) => f.key === 'button-name-missing').map((f) => [f.location, f.check ?? 'fail']), [['p.html:3', 'fail']]);
+    execFileSync('node', [join(SCRIPTS, 'generate-report.mjs'), 'audit.json', '--output', 'report.html', '--agent-output', 'task.json'], { cwd: dir, stdio: 'pipe' });
+    const task = readFileSync(join(dir, 'task.json'), 'utf8');
+    assert.match(task, /p\.html:3/);
+    assert.match(task, /button-name-missing/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
