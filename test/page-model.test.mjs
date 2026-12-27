@@ -713,8 +713,8 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     assert.ok(page.elements.every((el) => !el.kinds), 'no cache entry for an absent attribute'); void before; }
   // Past the pair cap the stylesheet is not read, never read in part.
   assert.equal(parsePage(`<style>${list(1500, (i) => `a${i}`).replace(/a(\d+)/g, 'p.c$1,').slice(0, -1)}{${list(1500, (i) => `content:attr(d${i});`)}}</style><p>x`).stylesUnread, true, 'pair cap');
-  // The same price at its edge: both pages are read in full without the per-match and name-length charges.
-  for (const [name, read, unread] of [['every rule matches every element', 0.08, 0.0825], ['long class names', 0.40, 0.45]]) {
+  // The same price at its edge: both pages are read in full without the cap on matches and the name-length charge.
+  for (const [name, read, unread] of [['every rule matches every element', 0.035, 0.038], ['long class names', 0.40, 0.45]]) {
     assert.equal(parsePage('<button></button>' + dear[name](read)).stylesUnread, false, `${name} at ${read}`);
     assert.equal(parsePage('<button></button>' + dear[name](unread)).stylesUnread, true, `${name} at ${unread}`);
   }

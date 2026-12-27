@@ -281,6 +281,9 @@ const IMPORTANT = 2 ** 40, INLINE = 2 ** 39, LAYER_IMPORTANT = 2 ** 42;
 // raise the base if one needs more.
 const MATCH_STEPS_PER_NODE = 50;
 const MATCH_STEPS_BASE = 1e8;
+// A matched rule costs many times a step (measured about 1 µs on a slow runner), so matches have
+// their own cap. The 3.7 MB page has 2e5.
+const MAX_MATCHED = 4e6;
 // Entries one page may store (one per selector per kept declaration). Real pages need a few
 // thousand (the heaviest of 160 measured: 5,172). A stylesheet above the cap is not used at all:
 // half of it would hide, show or name elements the rest undoes. The page then says so (TOO_LARGE).
@@ -348,6 +351,7 @@ function buildCascade(sheets, nodeCount) {
     }
   }
   let budget = MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE;
+  let matched = 0;
   const fits = (el, c) => {
     // Comparing a long id or tag name costs as much as it is long.
     budget -= 1 + c.classes.length + c.attrs.length + (c.long ??= ((c.id?.length || 0) + (c.tag?.length || 0) + c.classes.join('').length + c.attrs.join('').length) >>> 5);
@@ -377,6 +381,7 @@ function buildCascade(sheets, nodeCount) {
         if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) {
           found.push(rule);
           budget -= 4; // a match is sorted and applied, which a miss is not
+          if (++matched > MAX_MATCHED) budget = 0;
           if (Array.isArray(rule.value)) budget -= 2 * rule.value.length; // two passes of one lookup per attr() name
         }
         if (budget <= 0) return []; // a rule that shows the element may be among the unread ones
