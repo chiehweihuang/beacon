@@ -501,8 +501,8 @@ test('a finding held back because the stylesheet was not read keeps its own text
   assert.doesNotMatch(page, /gives it no usable accessible name|有文字或 tooltip/);
   assert.match(page, /Button name could not be confirmed/);
   assert.match(page, /按鈕的名稱無法確認/);
-  assert.match(page, /too large to read in full/);
-  assert.match(page, /樣式表太大，沒有讀完，所以無法確認/);
+  assert.match(page, /did not finish reading this file's stylesheet/);
+  assert.match(page, /沒有讀完這個檔案的樣式表，所以無法確認/);
   for (const key of ['button-name-missing', 'link-name-missing', 'input-label-missing', 'html-lang-missing']) {
     const f = inFile.find(x => x.key === key);
     assert.equal(f.check, 'review', key);
@@ -522,7 +522,7 @@ test('a finding held back because the stylesheet was not read keeps its own text
     assert.equal(f.check, 'review', f.key);
     assert.equal(f.unread_styles, true, f.key);
     assert.doesNotMatch(`${f.title} ${f.description.replace(/ This file's stylesheet.*$/, '')}`, claims, f.key);
-    assert.match(f.description, /too large to read in full/, f.key);
+    assert.match(f.description, /did not finish reading this file's stylesheet/, f.key);
   }
   const items = JSON.parse(readFileSync(task, 'utf8')).items.filter(i => /name-missing|label-missing|label-weak/.test(i.key));
   assert.equal(items.length, 4);

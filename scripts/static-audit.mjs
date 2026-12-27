@@ -751,10 +751,10 @@ function makeStats() {
   return stats;
 }
 
-// Set per file: its stylesheet was too large to use, so what is hidden or named by CSS is unknown.
+// Set per file: its stylesheet was not read in full (too large to index, or matching ran out of steps), so what is hidden or named by CSS is unknown.
 // Nothing in that file is then a confirmed failure or a pass.
 let stylesUnread = false;
-const STYLES_UNREAD_NOTE = ' This file\'s stylesheet is too large to read in full, so the scanner could not tell which elements it hides or names. Check in a browser.';
+const STYLES_UNREAD_NOTE = ' The scanner did not finish reading this file\'s stylesheet, so it could not tell which elements it hides or names. Check in a browser.';
 
 function addCheck(stats, category, status) {
   if (status === 'pass' && stylesUnread) return;
@@ -960,11 +960,11 @@ function scanFile(file, root, stats, findings) {
       wcag: 'Scan limit',
       level: 'Review',
       legal_exposure: 'None. This is a limit of the scan, not a finding against a standard.',
-      title: 'Stylesheet too large to read',
+      title: 'Stylesheet not read in full',
       affected_users: 'Anyone relying on this report for this file',
       location: rel,
-      description: 'The CSS in this file is larger than the scanner reads. Elements it hides, shows or names could not be told apart, so some problems here may be missing and none is confirmed.',
-      fix: 'Check this file in a browser, or scan the page with its stylesheet reduced.',
+      description: 'The scanner reached its limit on this file before it finished reading the CSS or matching it to the page. Elements it hides, shows or names could not be told apart, so some problems here may be missing and none is confirmed.',
+      fix: 'Check this file in a browser, or scan the page with a smaller stylesheet or less markup.',
     });
     const exposed = (...tags) => page.exposed.filter((el) => tags.includes(el.tag) && !el.foreign);
     const at = (el) => `${rel}:${lineOf(text, el.index)}`;

@@ -102,7 +102,7 @@ function generatedText(value) {
   if (isBlank(text) ? /\bvar\(/i.test(used) : isIconOnly(text)) return ICON;
   return isBlank(text) ? NOTHING : WORDS;
 }
-const unescapeCss = (text) => text.replace(/\\(?:([0-9a-f]{1,6})\s?|([^\n]))/gi, (_, hex, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16) || 0xFFFD, 0x10FFFF)) : char));
+const unescapeCss = (text) => text.replace(/\\(?:([0-9a-f]{1,6})[ \t\r\n\f]?|([^\n]))/gi, (_, hex, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16) || 0xFFFD, 0x10FFFF)) : char));
 
 // One declaration -> { prop, value, important }, or null when it changes neither hiding nor names.
 function readDeclaration(source) {

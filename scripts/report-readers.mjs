@@ -40,7 +40,7 @@ export const PLAIN_IMPACT = {
   'static-contrast-sub-threshold': { zh: '有些文字和背景的顏色可能太接近，視力不好或在陽光下的人可能看不清楚。', en: 'Some text may be too close in color to its background, so it may be hard to read with low vision or in sunlight.' },
   'non-text-contrast-sub-threshold': { zh: '有些圖示和背景的顏色可能太接近，視力不好或在陽光下的人可能看不清楚。', en: 'An icon may be too close in color to its background, so it may be hard to see with low vision or in sunlight.' },
   'static-contrast-evidence': { zh: '這是文字與背景顏色的檢查紀錄，供工程師參考。', en: 'This is a record of the text and background color checks, for the engineer.' },
-  'styles-not-read': { zh: '這個檔案的樣式表太大，掃描器沒有讀完，所以這個檔案的結果可能不完整，需要開啟瀏覽器確認。', en: 'The stylesheet in this file is too large for the scanner to read, so the results for this file may be incomplete. It needs a check in a browser.' },
+  'styles-not-read': { zh: '掃描器沒有讀完這個檔案的樣式表，所以這個檔案的結果可能不完整，需要開啟瀏覽器確認。', en: 'The scanner could not finish reading the stylesheet in this file, so the results for this file may be incomplete. It needs a check in a browser.' },
   'contrast-not-verified': { zh: '還沒有檢查文字和背景的顏色是否容易閱讀，要開啟瀏覽器才能判斷。', en: 'Whether the text colors are easy to read has not been checked yet. That needs a browser.' },
   'tier2-contrast-fail': { zh: '文字和背景顏色太接近，視力不好或在陽光下的人不容易看清楚。', en: 'Text is too close in color to its background, so it is hard to read with low vision or in sunlight.' },
   'tier2-contrast-unresolvable': { zh: '有些文字的背景太複雜，程式無法判斷是否看得清楚，需要有人親眼確認。', en: 'Some text sits on a background the tool cannot judge, so a person needs to look at it.' },

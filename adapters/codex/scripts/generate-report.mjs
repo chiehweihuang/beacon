@@ -566,8 +566,8 @@ const FINDING_I18N = {
     en: { title: 'Static-contrast-resolvable pairs, summarized', description: 'The total count of foreground/background pairs this scan could resolve with certainty from static source, and how many of those are below 4.5:1.', fix: 'Review the individual sub-threshold findings, and run a real-browser or tier-2 contrast audit for full coverage.', standard: 'WCAG 1.4.3 contrast ultimately needs browser-computed styles to verify fully; this is a summary of pairs the static scan could resolve with certainty (inline / same-file style blocks only, no external CSS or cascade guessing) — evidence only, never scored.' },
   },
   'styles-not-read': {
-    zh: { title: '樣式表太大，沒有讀完', description: '這個檔案的 CSS 超過掃描器讀取的上限。被它隱藏、顯示或命名的元素無法分辨，所以這個檔案可能有問題沒列出，列出的也都尚未確認。', fix: '用瀏覽器檢查這個檔案，或縮小樣式表後重新掃描。', standard: '掃描器只在讀完整份樣式表時才判斷元素是否隱藏或有名稱；讀不完就不下結論。' },
-    en: { title: 'Stylesheet too large to read', description: 'The CSS in this file is larger than the scanner reads. Elements it hides, shows or names could not be told apart, so some problems here may be missing and none is confirmed.', fix: 'Check this file in a browser, or scan the page with its stylesheet reduced.', standard: 'The scanner decides whether an element is hidden or named only when it has read the whole stylesheet; when it has not, it draws no conclusion.' },
+    zh: { title: '樣式表沒有讀完', description: '掃描器在讀完這個檔案的 CSS 或把它對應到頁面元素之前就到達上限。被它隱藏、顯示或命名的元素無法分辨，所以這個檔案可能有問題沒列出，列出的也都尚未確認。', fix: '用瀏覽器檢查這個檔案，或縮小樣式表、減少頁面元素後重新掃描。', standard: '掃描器只在讀完整份樣式表時才判斷元素是否隱藏或有名稱；讀不完就不下結論。' },
+    en: { title: 'Stylesheet not read in full', description: 'The scanner reached its limit on this file before it finished reading the CSS or matching it to the page. Elements it hides, shows or names could not be told apart, so some problems here may be missing and none is confirmed.', fix: 'Check this file in a browser, or scan the page with a smaller stylesheet or less markup.', standard: 'The scanner decides whether an element is hidden or named only when it has read the whole stylesheet; when it has not, it draws no conclusion.' },
   },
   'contrast-not-verified': {
     zh: { title: '文字對比尚未取得瀏覽器測試結果', description: '目前還不知道文字與背景是否容易辨識。這份報告沒有網頁實際顯示顏色的量測結果，不能據此判定對比不合格。', fix: '請 agent 開啟受測頁面，執行對比檢查，再更新報告。先取得結果，不需要現在就修改顏色；工具無法判定的部分再交由人工確認。', standard: 'WCAG 1.4.3 的對比比例需要瀏覽器計算後的樣式才能完整驗證；純靜態掃描無法看到真實渲染後的顏色，因此明確標記為未驗證，而非默默略過或誤報通過。' },
@@ -747,8 +747,8 @@ function catDesc(cat) {
 
 // A finding held back to a review because the file's stylesheet was not read: the reason follows its text.
 const UNREAD_STYLES_NOTE = {
-  zh: ' 這個檔案的樣式表太大，沒有讀完，所以無法確認這個元素是否被隱藏或已由 CSS 命名。請用瀏覽器確認。',
-  en: ' This file\'s stylesheet is too large to read in full, so the scanner could not confirm whether this element is hidden or named by CSS. Check in a browser.',
+  zh: ' 掃描器沒有讀完這個檔案的樣式表，所以無法確認這個元素是否被隱藏或已由 CSS 命名。請用瀏覽器確認。',
+  en: ' The scanner did not finish reading this file\'s stylesheet, so it could not confirm whether this element is hidden or named by CSS. Check in a browser.',
 };
 
 function findingText(f, field) {

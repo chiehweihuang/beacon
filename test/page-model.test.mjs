@@ -680,6 +680,12 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   assert.equal(parsePage(heavy(20)).stylesUnread, false, 'a small sheet is read');
   const fewRules = attributes(500), manyRules = attributes(2000);
   assert.ok(manyRules < Math.max(fewRules, 100) * 9, `attribute selectors: ${fewRules.toFixed(0)} ms -> ${manyRules.toFixed(0)} ms for 4x rules and elements`);
+  // Only an ASCII space ends a hex escape. A no-break or ideographic space after it is part of the name, as in the browser.
+  for (const space of ['\u00a0', '\u2002', '\u3000']) {
+    const two = parsePage(`<style>.a\\62${space}c{display:none}</style><button class="ab${space}c"></button><button class="abc"></button>`);
+    assert.deepEqual(two.elements.filter((el) => el.tag === 'button').map((el) => el.hidden), [true, false], `escape followed by U+${space.codePointAt(0).toString(16)} hides the button whose class holds that space`);
+  }
+  assert.deepEqual(parsePage('<style>.a\\62 c{display:none}</style><button class="ab c"></button><button class="abc"></button>').elements.filter((el) => el.tag === 'button').map((el) => el.hidden), [false, true], 'an ASCII space still ends the escape');
   // In component code `<a<a<a` is a run of comparisons: each `<` must not rescan to the end of the file.
   const compared = (n) => { const jsx = '<a'.repeat(n); return Math.min(...[1, 2].map(() => { const t = performance.now(); parsePage(jsx, { components: true }); return performance.now() - t; })); };
   const few = compared(5000), many = compared(20000);
@@ -837,7 +843,7 @@ test('a stylesheet too large to read decides nothing: no element is hidden, name
     assert.deepEqual(got.button, ['review'], 'the nameless button is a review, never hidden and never a fail');
     assert.equal(got.keyboard.pass, 0, 'no pass while the styles are unread');
     assert.deepEqual(got.findings.filter((f) => f.check === 'fail' && f.location.startsWith('a.html')), [], 'nothing in this file is a confirmed failure');
-    assert.match(got.findings.find((f) => f.key === 'button-name-missing').description, /stylesheet.*too large/i);
+    assert.match(got.findings.find((f) => f.key === 'button-name-missing').description, /did not finish reading this file's stylesheet/i);
   }
   const notice = (got) => got.findings.filter((f) => f.key === 'styles-not-read');
   const fails = (got) => got.categories.reduce((n, c) => n + c.fail, 0);
