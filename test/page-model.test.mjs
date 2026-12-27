@@ -695,7 +695,8 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     'deep nesting under descendant rules': (k) => `<style>${list(2000 * k, (i) => `.a .b${i} p{display:none}`)}</style>${'<b>'.repeat(100000 * k)}${'<p>x'.repeat(130000 * k)}`,
   };
   for (const [name, shape] of Object.entries(dear)) {
-    const cost = (k) => { const page = shape(k); const t = performance.now(); parsePage(page); return performance.now() - t; };
+    // CPU time, not the clock: a busy machine or a slow runner must not fail a page that costs the same work.
+    const cost = (k) => { const page = shape(k); const t = process.cpuUsage(); parsePage(page); const d = process.cpuUsage(t); return (d.user + d.system) / 1000; };
     const full = cost(1);
     assert.ok(full < 15000, `${name}: ${full.toFixed(0)} ms`);
     if (full < 9000) continue; // within 9x of the 1 s floor, whatever a quarter of it takes
@@ -714,7 +715,7 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   // Past the pair cap the stylesheet is not read, never read in part.
   assert.equal(parsePage(`<style>${list(1500, (i) => `a${i}`).replace(/a(\d+)/g, 'p.c$1,').slice(0, -1)}{${list(1500, (i) => `content:attr(d${i});`)}}</style><p>x`).stylesUnread, true, 'pair cap');
   // The same price at its edge: both pages are read in full without the cap on matches and the name-length charge.
-  for (const [name, read, unread] of [['every rule matches every element', 0.035, 0.038], ['long class names', 0.40, 0.45]]) {
+  for (const [name, read, unread] of [['every rule matches every element', 0.024, 0.028], ['long class names', 0.30, 0.45]]) {
     assert.equal(parsePage('<button></button>' + dear[name](read)).stylesUnread, false, `${name} at ${read}`);
     assert.equal(parsePage('<button></button>' + dear[name](unread)).stylesUnread, true, `${name} at ${unread}`);
   }

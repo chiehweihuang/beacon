@@ -282,8 +282,8 @@ const IMPORTANT = 2 ** 40, INLINE = 2 ** 39, LAYER_IMPORTANT = 2 ** 42;
 const MATCH_STEPS_PER_NODE = 50;
 const MATCH_STEPS_BASE = 1e8;
 // A matched rule costs many times a step (measured about 1 µs on a slow runner), so matches have
-// their own cap. The 3.7 MB page has 2e5.
-const MAX_MATCHED = 4e6;
+// their own cap. The 3.7 MB page has 2e5; the next heaviest saved page far fewer.
+const MAX_MATCHED = 2e6;
 // Entries one page may store (one per selector per kept declaration). Real pages need a few
 // thousand (the heaviest of 160 measured: 5,172). A stylesheet above the cap is not used at all:
 // half of it would hide, show or name elements the rest undoes. The page then says so (TOO_LARGE).
