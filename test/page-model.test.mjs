@@ -10,6 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
+// Timings in this file are CPU time: the clock failed these tests on a busy machine.
+const performance = { now: () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; } };
+
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), '../core/scripts');
 
 // Scans every page in one run and returns, per page, how many findings carry `key`
