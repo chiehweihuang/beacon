@@ -1204,7 +1204,9 @@ const again = (w, ...more) => {
 const BROKEN_TWO = TWO.replace("test('two', () => {});", "test('two', () => { throw new Error('no'); });");
 
 for (const filter of ['--test-name-pattern=one', '--test-skip-pattern=two']) {
-  test(`round 17: NODE_OPTIONS=${filter} cannot hide a failing base test`, (t) => {
+  // Node 20 refuses to start with these in NODE_OPTIONS, so there is nothing to hide there
+  const allowed = spawnSync(process.execPath, ['-e', '0'], { env: { ...process.env, NODE_OPTIONS: filter } }).status === 0;
+  test(`round 17: NODE_OPTIONS=${filter} cannot hide a failing base test`, { skip: !allowed && 'this Node does not accept the option in NODE_OPTIONS' }, (t) => {
     const w = world(t);
     put(w.at('cand'), { 'test/a.test.mjs': BROKEN_TWO });
     assert.equal(w.check().out.verdict, 'fail');
