@@ -1251,7 +1251,7 @@ function scanFile(file, root, stats, findings) {
     // a capitalised component, inside a <template>, or carries any role is not judged.
     for (const el of page.elements) {
       const { parent } = el;
-      if (el.tag !== 'li' || !parent || !visible(el.index)) continue;
+      if (el.tag !== 'li' || !parent || (parent.implied && !page.html) || !visible(el.index)) continue; // a partial's own <li> has no written parent
       if (/^(?:ul|ol|menu|dir)$/.test(parent.tag) || htmlTokens(parent.attrs.get('role')).length
         || parent.rawTag.includes('-') || /^[A-Z]/.test(parent.rawTag) || parent.inTemplate) continue;
       addFinding(findings, stats, {

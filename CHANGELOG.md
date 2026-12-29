@@ -22,7 +22,8 @@
 
 - **Page model** (`core/scripts/page-model.mjs`): one tokenizer and tree for the static
   scanner, with decoded attributes, inert content, an ID index, same-file CSS hiding and
-  accessible names.
+  accessible names. In a whole HTML file the tree holds the `html`, `body`, `tbody` and `tr`
+  elements the parser implies, so selectors that name them match as they do in a browser.
 
 ### Changed
 

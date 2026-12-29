@@ -157,6 +157,34 @@ test('the tree follows the HTML parser on stray table markup [ax]', () => {
   check('button-name-missing', [[1, '<button><title>Pour</title></button>']], inBody); // <title> is never rendered
 });
 
+test('selectors see the elements the HTML parser implies: html, body, tbody, tr [ax]', () => {
+  const page = (css, markup) => `<!doctype html><title>t</title><style>${css}</style>${markup}`;
+  const cell = '<table><tr><td>\n<button></button></td></tr></table>';
+  check('button-name-missing', [
+    [0, page('tbody>tr>td button{display:none}', '<table><td>\n<button></button></td></table>')], // tbody and tr are implied
+    [1, page('table>td button{display:none}', '<table><td>\n<button></button></td></table>')], // so td is no child of table
+    [0, page('body.x button{display:none}', '<p>hi</p><html lang="en"><body class="x">\n<button></button>')], // a late <body> adds its attributes
+    [1, page('tbody button{display:none}', '<table><thead><tr><th>\n<button></button></th></tr></thead></table>')], // thead implies no tbody
+    [0, page('tbody tbody button{display:none}', `<table><tr><td>${cell}</td></tr></table>`)],
+    [1, page('tbody+tbody button, tbody tbody button{display:none}', '<table><tr><td>a</td></tr><tr><td>\n<button></button></td></tr></table>')], // one tbody for both rows
+    [0, page('html>body>table>tbody>tr>td>button{display:none}', '<table><tbody><tr><td>\n<button></button></td></tr></tbody></table>')],
+    [0, page('body button{display:none}', '\n<button></button>')],
+    [0, page('', '<table><tr><td>\n<button>Save</button></td></tr></table>')],
+    [1, page('', '<svg aria-hidden="true"><foreignObject><div>x</div></foreignObject></svg>\n<button></button>')], // the <svg> starts the body, not the <div> in it
+  ]);
+  check('html-lang-missing', [
+    [0, '<meta charset="utf-8">\n<html <?php language_attributes(); ?>><p>Tea</p>'], // a late <html> keeps what may set the language
+    [0, '<script>1</script><html :lang="locale"><p>Tea</p>'],
+    [1, '<meta charset="utf-8">\n<html><p>Tea</p>'],
+  ]);
+  check('list-item-orphan', [
+    [0, '<li><a href="/tea">Tea</a></li>'], // a partial for a list elsewhere
+    [1, '<body><li><a href="/tea">Tea</a></li></body>'],
+    [2, '<!doctype html><html lang="en"><head><title>t</title></head><li>a</li><li>b</li></html>'], // a whole page may leave <body> out
+  ]);
+  check('button-name-missing', [[0, '<style>body>button{display:none}</style><div>x</div><html><head><title>T</title><body>\n<button></button>']]); // a late <head> holds nothing
+});
+
 test('hiding is resolved from same-file CSS [ax]', () => {
   const page = (css, markup) => `<style>${css}</style>${markup}<p>end</p>`;
   const img = '<img src="a.png">';
@@ -794,7 +822,7 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   const few = compared(5000), many = compared(20000);
   assert.ok(many < Math.max(few, 20) * 9, `comparisons in component code: ${few.toFixed(0)} ms -> ${many.toFixed(0)} ms for 4x input`);
   const page = '<div><a href="#">Tea</a><img src=x alt=y></div>\n'.repeat(5e6 / 48);
-  assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48), 'a 5 MB page is read whole');
+  assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48) + 2, 'a 5 MB page is read whole'); // + the implied html and body
 });
 
 // Passes per category for one file: a pass is a claim too.

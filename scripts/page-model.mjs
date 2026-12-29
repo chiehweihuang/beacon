@@ -556,10 +556,43 @@ function readAttributes(el, components) {
 // so nested values stay linear. Raise it if real components nest deeper.
 const MAX_FRAGMENT_DEPTH = 8;
 
+// Start tags that sit in <head>, so they do not start the body.
+const BEFORE_BODY = new Set(words('html head body frameset title style meta link script base noscript template'));
+const ROW_GROUPS = new Set(words('tbody thead tfoot'));
+
 // `host` is the element whose attribute value holds this fragment ({ el, label, depth }).
-function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [], html: null, title: null }, base = 0, host = null) {
+
+function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [], html: null, title: null, body: null, impliedHtml: null }, base = 0, host = null) {
   const { nodes, sheets, labels } = tree;
   const open = openElements();
+  // The HTML parser adds <html>, <body>, <tbody> and <tr> where their tags are left out, and selectors
+  // match that tree. Only a whole .html file is read this way, not a component or an attribute's markup.
+  // shortcut: no implied <head> or <colgroup>, and text alone does not start the body; add them if a rule comes to depend on them.
+  const implies = !components && !host;
+  const newElement = (tag, rawTag, component, attrs, from, to, parent, inForeign) => ({
+    tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign,
+    inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert,
+    text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
+    bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
+    gone: false, unrendered: false, byCss: false, invisible: false, hidden: false, unsure: false, unsureIn: null, names: 0, plain: 0, whole: 0, blanks: 0, unusable: 0,
+  });
+  const imply = (tag, at) => { const el = newElement(tag, tag, false, new Map(), at, at, open.current(), false); el.implied = true; nodes.push(el); open.push(el); return el; };
+  const written = (el, attrs) => {
+    const extra = { attrs };
+    readAttributes(extra, components);
+    for (const [k, v] of extra.attrs) if (!el.attrs.has(k)) el.attrs.set(k, v);
+    if (extra.spread) el.spread = true;
+    if (extra.dynamicContent) el.dynamicContent = true;
+    for (const name of extra.bound || []) (el.bound ||= new Set()).add(name);
+  };
+  // The first tag outside <head> starts the body, and <html> before it.
+  const startBody = (tag, at) => {
+    if (!open.stack.length && tag !== 'html' && !tree.html && !tree.impliedHtml) tree.impliedHtml = imply('html', at);
+    if (tree.body || BEFORE_BODY.has(tag) || !open.stack.length) return;
+    const head = open.nearest('head');
+    if (head >= 0) open.popTo(head);
+    tree.body = imply('body', at);
+  };
   const foreign = () => { const el = open.current(); return !!el && el.foreign && !TEXT_INTEGRATION.has(el.tag); };
   const reader = { comments: true, braces: components, end: source.length, raw: false, foreign };
   // Stray content directly inside table markup is moved out, in front of the table.
@@ -604,27 +637,32 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
       continue;
     }
     if (foreign() && BREAKOUT.has(tag)) while (foreign()) open.popTo(open.stack.length - 1);
-    const inForeign = foreign() || tag === 'svg' || tag === 'math';
+    const inside = foreign();
+    const inForeign = inside || tag === 'svg' || tag === 'math';
+    if (inForeign && !inside && implies && !open.current()?.inert) startBody(tag, base + index); // an <svg> starts the body too
     if (!inForeign) {
       if (tag === 'image' && !components) tag = 'img';
       if (tag === 'html' && tree.html && !open.current()?.inert) { // a second <html> only adds missing attributes
-        const extra = { attrs };
-        readAttributes(extra, components);
-        for (const [k, v] of extra.attrs) if (!tree.html.attrs.has(k)) tree.html.attrs.set(k, v);
+        written(tree.html, attrs);
         continue;
       }
       // Table parts outside a table are dropped (a component may well start at <tr>).
       if (!components && tag !== 'table' && (TABLE_PARTS.has(tag) || tag === 'col') && open.nearest('table') < 0 && open.nearest('template') < 0) continue;
+      if (implies && !open.current()?.inert) {
+        // A tag written after its element was implied only adds its attributes.
+        if (tag === 'html' && tree.impliedHtml && !tree.html) { written(tree.impliedHtml, attrs); tree.html = tree.impliedHtml; continue; }
+        if (tag === 'body' && tree.body?.implied) { written(tree.body, attrs); continue; }
+        if (tag === 'head' && tree.body) continue; // the parser ignores <head> once the body has started
+        startBody(tag, base + index);
+      }
       closeImplied(open, tag);
+      if (implies && (tag === 'tr' || tag === 'td' || tag === 'th')) {
+        if (open.current()?.tag === 'table') imply('tbody', base + index);
+        if (tag !== 'tr' && ROW_GROUPS.has(open.current()?.tag)) imply('tr', base + index);
+      }
     }
     const parent = parentFor(tag);
-    const el = {
-      tag, rawTag, component, attrs, index: base + index, end: base + end, parent, foreign: inForeign,
-      inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert,
-      text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
-      bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
-      gone: false, unrendered: false, byCss: false, invisible: false, hidden: false, unsure: false, unsureIn: null, names: 0, plain: 0, whole: 0, blanks: 0, unusable: 0,
-    };
+    const el = newElement(tag, rawTag, component, attrs, base + index, base + end, parent, inForeign);
     readAttributes(el, components);
     if (tag === 'template') {
       el.inTemplate = true;
@@ -633,6 +671,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     } else if (INERT.has(tag)) el.inert = true;
     if (!el.inert && !inForeign) {
       if (tag === 'html') tree.html ||= el;
+      if (tag === 'body') tree.body ||= el;
       if (tag === 'title') tree.title ||= el;
       if (tag === 'label') labels.push(el);
       const label = wrappingLabel();
