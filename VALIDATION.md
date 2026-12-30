@@ -531,7 +531,7 @@ are RECORDED, never silently edited.
 
 **Judgement rules** (the constitution for adjudication):
 - Elements inside `display:none` / `visibility:hidden` (inline, or a same-file CSS rule since
-  engine @21), `aria-hidden="true"`, `inert` or `[hidden]` subtrees are outside the
+  engine @22), `aria-hidden="true"`, `inert` or `[hidden]` subtrees are outside the
   accessibility tree: nothing there is a violation OR a pass. When it cannot be told that
   something is hidden, it is visible and judged: a selector the scanner does not read in full
   (pseudo classes, attribute values, siblings, `:not()`) can show but never hide, content that

@@ -363,6 +363,7 @@ function buildCascade(sheets, nodeCount) {
   const contextFits = (el, { compounds, hasChild }, i) => {
     if (i === 0) return true;
     for (let up = el.parent; up && budget > 0; up = up.parent) {
+      if (up.tag === 'template') return false; // the root of a shadow tree: a selector does not cross it
       if (fits(up, compounds[i - 1])) {
         if (contextFits(up, { compounds, hasChild }, i - 1)) return true;
         if (!hasChild) return false; // the nearest fit leaves the most ancestors: a farther one cannot do better
@@ -463,15 +464,20 @@ const TABLE_PARTS = new Set(words('td th tr tbody thead tfoot caption table colg
 const TABLE_LEVELS = new Set(words('table tbody thead tfoot tr'));
 const TABLE_CONTENT = new Set([...TABLE_PARTS, ...words('col style script template form')]);
 const HEADINGS = words('h1 h2 h3 h4 h5 h6');
+const SHADOW_HOSTS = new Set(words('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'));
+const FORM_END = new Set(words('dd dt li optgroup option p rb rp rt rtc'));
+const ROOT_TAGS = new Set(words('html head body'));
 const FORMATTING = new Set(words('a b big code em font i nobr s small strike strong tt u'));
 const BREAKOUT = new Set(words('b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var')); // leave svg/math
 const TEXT_INTEGRATION = new Set(words('foreignobject desc title mi mo mn ms mtext annotation-xml'));
 const LABELABLE = new Set(words('button input meter output progress select textarea'));
 // Start tags that end an open element of the listed names, unless a boundary element is nearer.
-const CELL = { ends: ['td', 'th'], within: ['table', 'template'] };
-const ROW_GROUP = { ends: ['tbody', 'thead', 'tfoot'], within: ['table', 'template'] };
+// An open <caption> or <colgroup> ends at the next table part.
+const IN_TABLE = ['table', 'template'], TABLE_TOP = ['caption', 'colgroup'];
+const CELL = { ends: ['td', 'th'], within: IN_TABLE };
+const ROW_GROUP = { ends: ['tbody', 'thead', 'tfoot'], within: IN_TABLE };
 const IMPLIED_END = new Map(Object.entries({
-  td: CELL, th: CELL, tr: { ends: ['tr'], within: ['table', 'template'] }, tbody: ROW_GROUP, thead: ROW_GROUP, tfoot: ROW_GROUP,
+  td: CELL, th: CELL, tr: { ends: ['tr'], within: IN_TABLE }, tbody: ROW_GROUP, thead: ROW_GROUP, tfoot: ROW_GROUP,
   option: { ends: ['option'], within: ['select', 'datalist', 'template'] }, optgroup: { ends: ['optgroup'], within: ['select', 'template'] },
   button: { ends: ['button'], within: SCOPE }, body: { ends: ['head'], within: ['template'] },
 }));
@@ -497,6 +503,8 @@ function openElements() {
       specials.push(i);
       if (el.tag !== 'address' && el.tag !== 'div' && el.tag !== 'p') hardSpecials.push(i);
     },
+    // Takes one element off the stack and leaves those opened inside it.
+    remove(i) { const rest = stack.slice(i + 1); this.popTo(i); for (const el of rest) this.push(el); },
     popTo(i) {
       while (stack.length > i) {
         at.get(stack.pop().tag).pop();
@@ -521,13 +529,31 @@ function endTagTarget(open, tag) {
 }
 
 // Closes whatever a start tag implicitly ends (<li> after an open <li>, a block inside <p>, …).
-function closeImplied(open, tag) {
+function closeImplied(open, tag, plain) {
   if (tag === 'li' || tag === 'dd' || tag === 'dt') {
     const i = open.nearestOf(tag === 'li' ? ['li'] : ['dd', 'dt']);
     if (i >= 0 && i === open.nearestHardSpecial()) open.popTo(i);
   }
   if (P_CLOSERS.has(tag)) { const i = endTagTarget(open, 'p'); if (i >= 0) open.popTo(i); }
-  if (tag === 'a') { const i = open.nearest('a'); if (i >= 0 && i > open.nearestSpecial()) open.popTo(i); }
+  if (tag === 'a' || tag === 'nobr') { // neither nests in itself
+    const i = open.nearest(tag);
+    if (i < 0 || open.stack[i].foreign) return;
+    if (i > open.nearestSpecial()) open.popTo(i);
+    else if (plain && i > 0 && i > open.nearestOf(SCOPE)) {
+      // Blocks are open inside the old <a>: the parser ends the <a>, moves the blocks out of it
+      // one under the other, and drops the inline elements between them.
+      // shortcut: the copies of the <a> it puts around each block's earlier content are left out.
+      const blocks = open.stack.slice(i + 1).filter((el) => SPECIAL.has(el.tag));
+      let parent = open.stack[i - 1];
+      open.popTo(i);
+      for (const block of blocks) { block.parent = parent; open.push(block); parent = block; }
+    }
+  }
+  if (tag === 'caption' || tag === 'colgroup' || (tag === 'col' && open.current()?.tag !== 'colgroup')) { // they belong to the table itself
+    const table = open.nearest('table');
+    if (table >= 0 && table > open.nearest('template')) open.popTo(table + 1);
+  }
+  if (TABLE_PARTS.has(tag) && tag !== 'table') { const i = open.nearestOf(TABLE_TOP); if (i >= 0 && i > open.nearestOf(IN_TABLE)) open.popTo(i); }
   const rule = IMPLIED_END.get(tag);
   if (rule) { const i = open.nearestOf(rule.ends); if (i >= 0 && i > open.nearestOf(rule.within)) open.popTo(i); }
 }
@@ -571,7 +597,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
   const implies = !components && !host;
   const newElement = (tag, rawTag, component, attrs, from, to, parent, inForeign) => ({
     tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign,
-    inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert,
+    inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert, root: parent ? parent.root : null,
     text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
     bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
     gone: false, unrendered: false, byCss: false, invisible: false, hidden: false, unsure: false, unsureIn: null, names: 0, plain: 0, whole: 0, blanks: 0, unusable: 0,
@@ -592,6 +618,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     const head = open.nearest('head');
     if (head >= 0) open.popTo(head);
     tree.body = imply('body', at);
+    if (head >= 0) tree.body.written = true; // a page with a written <head> is no partial
   };
   const foreign = () => { const el = open.current(); return !!el && el.foreign && !TEXT_INTEGRATION.has(el.tag); };
   const reader = { comments: true, braces: components, end: source.length, raw: false, foreign };
@@ -605,8 +632,11 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
   const wrappingLabel = () => { const i = open.nearest('label'); return i >= 0 ? open.stack[i] : host && host.label; };
   const addText = (from, to) => {
     let el = open.current();
-    if (to <= from || !el) return;
-    if (el.tag === 'style' && !el.inTemplate) sheets.push({ css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
+    if (to <= from) return;
+    // Text outside <head> starts the body as a tag does.
+    if (implies && !tree.body && (!el || ((el.tag === 'html' || el.tag === 'head') && !el.foreign)) && !isBlank(decodeCommonEntities(source.slice(from, to)))) { startBody('', base + from); el = open.current(); }
+    if (!el) return;
+    if (el.tag === 'style' && (!el.inTemplate || (el.root && !el.parent?.inert))) sheets.push({ root: el.root, css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
     if (el.inert) return;
     const text = decodeCommonEntities(source.slice(from, to));
     if (isBlank(text)) {
@@ -619,7 +649,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     if (isExpression(text)) el.dynText += 1;
     if (el.textAt === -1 && !components && !text.includes(DYNAMIC)) el.textAt = base + from;
   };
-  let last = 0;
+  let last = 0, form = null; // the one open <form> outside templates: the parser ignores another until </form>
   for (const tok of scanTags(source, [], reader)) {
     addText(last, tok.index);
     last = tok.end;
@@ -632,8 +662,17 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     if (close) {
       const label = tag === 'label' ? open.nearest('label') : -1;
       if (label >= 0) open.stack[label].closed = true; // written, even where the parser defers it past a block
+      if (implies && (tag === 'body' || tag === 'html') && !foreign()) { if (open.nearest('template') < 0) { startBody('', base + index); if (tree.body) tree.body.written = true; } continue; } // and its end tag makes the file a page // both stay open: what follows still lands in the body. shortcut: a misnested <a> or <nobr> left open before </body> stays open, handle it when formatting elements are reparented
       const target = endTagTarget(open, tag);
-      if (target >= 0) open.popTo(target);
+      // </form> closes only the form: what is still open inside it stays open.
+      if (tag === 'form' && !components && open.nearest('template') < 0) {
+        const at = form && endTagTarget(open, 'form') >= 0 ? open.stack.lastIndexOf(form) : -1;
+        form = null;
+        if (at >= 0 && at >= open.nearestOf(SCOPE)) {
+          while (FORM_END.has(open.current().tag)) open.popTo(open.stack.length - 1);
+          if (at < open.stack.length) open.remove(at);
+        }
+      } else if (target >= 0) open.popTo(target);
       continue;
     }
     if (foreign() && BREAKOUT.has(tag)) while (foreign()) open.popTo(open.stack.length - 1);
@@ -647,15 +686,18 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
         continue;
       }
       // Table parts outside a table are dropped (a component may well start at <tr>).
-      if (!components && tag !== 'table' && (TABLE_PARTS.has(tag) || tag === 'col') && open.nearest('table') < 0 && open.nearest('template') < 0) continue;
+      if (!components && tag !== 'table' && (TABLE_PARTS.has(tag) || tag === 'col') && open.nearest('table') < 0 && open.nearest('template') < 0) { if (implies && !open.current()?.inert) startBody('', base + index); continue; }
+      if (implies && ROOT_TAGS.has(tag) && open.nearest('template') >= 0) continue; // ignored inside any template
+      if (!components && tag === 'form' && form && open.nearest('template') < 0) continue;
       if (implies && !open.current()?.inert) {
         // A tag written after its element was implied only adds its attributes.
         if (tag === 'html' && tree.impliedHtml && !tree.html) { written(tree.impliedHtml, attrs); tree.html = tree.impliedHtml; continue; }
-        if (tag === 'body' && tree.body?.implied) { written(tree.body, attrs); continue; }
-        if (tag === 'head' && tree.body) continue; // the parser ignores <head> once the body has started
+        if (tag === 'body' && tree.body) { written(tree.body, attrs); tree.body.written = true; continue; }
+        if (tag === 'head' && (tree.body || tree.head)) { if (tree.body) tree.body.written = true; continue; } // the parser ignores a second <head>, and any once the body has started
         startBody(tag, base + index);
       }
-      closeImplied(open, tag);
+      closeImplied(open, tag, !components);
+      if (!components && HEADINGS.includes(tag) && HEADINGS.includes(open.current()?.tag)) open.popTo(open.stack.length - 1); // a heading does not nest in a heading
       if (implies && (tag === 'tr' || tag === 'td' || tag === 'th')) {
         if (open.current()?.tag === 'table') imply('tbody', base + index);
         if (tag !== 'tr' && ROW_GROUPS.has(open.current()?.tag)) imply('tr', base + index);
@@ -667,11 +709,15 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     if (tag === 'template') {
       el.inTemplate = true;
       // A component's <template> is its markup, and a declarative shadow root is rendered.
-      if (!components && !/^(?:open|closed)$/i.test(attrs.get('shadowrootmode') || '')) el.inert = true;
+      // Only the first such <template> of an element that may host a shadow tree becomes one.
+      const hosted = !!parent && !parent.shadow && !inForeign && (SHADOW_HOSTS.has(parent.tag) || parent.tag.includes('-'));
+      if (!components && !(hosted && /^(?:open|closed)$/i.test(attrs.get('shadowrootmode') || ''))) el.inert = true;
+      else if (!components) { el.root = el; parent.shadow = true; } // its own <style> elements apply inside it, the page's do not
     } else if (INERT.has(tag)) el.inert = true;
     if (!el.inert && !inForeign) {
       if (tag === 'html') tree.html ||= el;
       if (tag === 'body') tree.body ||= el;
+      if (tag === 'head') tree.head ||= el;
       if (tag === 'title') tree.title ||= el;
       if (tag === 'label') labels.push(el);
       const label = wrappingLabel();
@@ -687,6 +733,10 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
       for (const [from, to] of fragments) buildTree(source.slice(from, to), components, tree, base + from, { el, label: wrappingLabel(), depth });
     }
     if (inForeign ? selfClosing : VOID.has(tag) || (components && selfClosing)) continue;
+    if (!components && !inForeign && tag === 'form' && open.nearest('template') < 0) {
+      form = el;
+      if (TABLE_LEVELS.has(open.current()?.tag)) continue; // a <form> directly in table markup holds nothing
+    }
     open.push(el);
     reader.raw = !inForeign && RAW.has(tag);
   }
@@ -701,12 +751,29 @@ const isAriaHidden = (el) => (el.attrs.get('aria-hidden') || '').trim().toLowerC
 const isJudgedKind = (el) => (/^(?:button|textarea|select|img|iframe|ul|ol)$/.test(el.tag) || (el.tag === 'a' && el.attrs.has('href'))
   || (el.tag === 'input' && !/^hidden$/i.test(el.attrs.get('type') || '')) || /^(?:button|link)$/.test(roleOf(el))) && !el.foreign && !el.inert;
 
+// One cascade for the page and one for each shadow tree that has a <style> of its own.
+function scopedCascade(css, nodeCount) {
+  const byRoot = new Map();
+  for (const sheet of css) { if (!byRoot.has(sheet.root)) byRoot.set(sheet.root, []); byRoot.get(sheet.root).push(sheet); }
+  const built = new Map();
+  for (const [root, list] of byRoot) {
+    const one = buildCascade(list, nodeCount);
+    if (one === TOO_LARGE) return TOO_LARGE;
+    if (one) built.set(root, one);
+  }
+  if (!built.size) return null;
+  let spent = false;
+  const match = (el) => { const one = built.get(el.root); if (!one) return []; const found = one(el); spent ||= one.spent(); return found; };
+  match.spent = () => spent;
+  return match;
+}
+
 function markHidden(nodes, sheets, components) {
   // `hidden={busy}` in a component may be either, so it hides nothing.
   const isSet = (el, name) => el.attrs.has(name) && !(components && el.attrs.get(name)[0] === '{');
   // A component's classes are usually toggled at run time, so only its inline state counts.
   const css = components ? [] : sheets.filter((s) => !s.type || /^\s*text\/css\s*$/i.test(s.type));
-  const built = css.length ? buildCascade(css, nodes.length) : null;
+  const built = css.length ? scopedCascade(css, nodes.length) : null;
   if (built && built !== TOO_LARGE && resolveAll(nodes, built, false, isSet, components)) return false;
   // Too large to index, or matching ran out of steps part way: read the page again without the stylesheet.
   resolveAll(nodes, null, !!built, isSet, components);

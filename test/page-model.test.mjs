@@ -185,6 +185,61 @@ test('selectors see the elements the HTML parser implies: html, body, tbody, tr 
   check('button-name-missing', [[0, '<style>body>button{display:none}</style><div>x</div><html><head><title>T</title><body>\n<button></button>']]); // a late <head> holds nothing
 });
 
+test('the implied body does not hide what a browser shows [ax]', () => {
+  const page = (css, markup) => `<!doctype html><title>t</title><style>${css}</style>${markup}`;
+  const cols = 'body button{display:none}tbody button{display:block}';
+  check('button-name-missing', [
+    // </body> leaves the body open: what follows is still its child
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>html>button{display:none}</style></head><body><head></body>\n<button></button></html>'],
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>html>button{display:none}</style></head><body><p>x</p></body></html>\n<button></button>'],
+    [0, '<!doctype html><html lang="en"><head><title>T</title><style>body>div>button{display:none}</style></head><body><div>x</body>\n<button></button></html>'], // and the <div> too
+    [1, page(cols, '<table><colgroup><col><tr><td>\n<button></button></td></tr></table>')], // <tr> ends an open <colgroup>
+    [1, page(cols, '<table><colgroup><col></colgroup><tr><td>\n<button></button></td></tr></table>')],
+    [1, page(cols, '<table><caption>Tea<tr><td>\n<button></button></td></tr></table>')], // and an open <caption>
+    [0, page('body button{display:block}tbody button{display:none}', '<table><colgroup><col><tr><td>\n<button></button></td></tr></table>')],
+    [1, page('body button{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')], // page CSS stops at a shadow root
+    [1, '<!doctype html><html lang="en"><head><title>t</title><style>body button{display:none}</style></head><body><div><template shadowrootmode="open">\n<button></button></template></div></body></html>'],
+    [0, page('body div{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')], // a hidden host hides its shadow tree
+    [0, page('body button{display:none}', '<div><template shadowrootmode="open"><p>x</p></template></div>\n<button></button>')],
+    [1, page('body .x{display:none}', '<h2 class=x>Old<h3>New\n<button></button></h3>')], // a heading ends the heading before it
+    [1, page('body .x{display:none}', '<h2 class=x>Old</h2><h3>New\n<button></button></h3>')],
+    [0, page('body .x{display:none}', '<h2 class=x>Old<span>New\n<button></button></span></h2>')],
+    [1, page('.tab-panel{display:none}.tabs .tab-panel{display:block}', '<div class="tabs"><template shadowrootmode="open"><div class="tab-panel">\n<button></button></div></template></div>')], // neither rule reaches in
+    [1, page('button{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')],
+    [1, page('', '<table><thead hidden><tr><th>H<colgroup><col><tbody><tr><td>\n<button></button></table>')], // the stray <colgroup> is dropped, <tbody> ends the hidden <thead>
+    [1, page('.x{display:none}', '<table><tr><td class=x>Old<caption>C<td>\n<button></button></table>')],
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>body button{display:none}html>body>p>button{display:block}</style></head><body><p>x</p></body><body><p>\n<button></button></p>'], // a second <body> adds no element
+    [1, '<!doctype html><body><svg><html></html></svg>\n<button></button>'], // </html> inside <svg> ends the svg element of that name
+    [1, page('body>h3 button{display:none}', '<h2><form><span></form><h3>Tea\n<button></button></h3>')], // </form> leaves the <span> open
+    [0, page('body>h3 button{display:none}', '<h2><form><span></span></form><h3>Tea\n<button></button></h3>')],
+    [1, '<!doctype html><div><template shadowrootmode="open"><body hidden></body></template></div>\n<button></button>'], // a <body> tag in a template is ignored
+    [1, page('tbody button{display:none}', '<table><tr><td>Tea</td></tr><caption>\n<button></button></caption></table>')], // a late <caption> is the table's child
+    [0, page('body button{display:none}', '<div><template shadowrootmode="open"><style>button{display:none}</style>\n<button></button></template></div>')], // a shadow tree's own <style> applies in it
+    [1, page('button{display:none}', '<div><template shadowrootmode="open"><style>button{display:block}</style>\n<button></button></template></div>')],
+    [1, page('.x{display:none}', '<a class=x href=1>Old<div>t <a href=2>New</a></div></body>\n<button></button>')], // a block in a nested link is moved out of the first
+    [0, page('body button{display:none}', '<a href="/t">t<template shadowrootmode="open"><p>x</p></template></a>\n<button></button>')],
+    [1, page('.x{display:none}', '<nobr class=x>Old<nobr>b</nobr></body>\n<button></button>')], // nor does <nobr> nest in itself
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>body>button{display:none}html>body>button{display:block}</style><head>\n<button></button>'], // a second <head> is ignored
+    [1, '<head><title>T</title><style>h3 button{display:none}</style></body><template shadowrootmode="open"><button hidden></button>\n<button></button>'], // </body> in the head starts the body, which hosts the shadow tree
+    [1, body('<form hidden><form></form><div></form>\n<button></button>')], // a <form> in a <form> is ignored, so the first </form> ends the outer one
+    [1, body('<table><form hidden><tbody><tr><td>x</td></tr></form><tr><td>\n<button></button></td></tr></tbody></table>')], // a <form> directly in a table holds nothing
+    [1, body('<a href=1><span hidden>Old<p><a href=2>New</a></p></a>\n<button></button>')], // the nested link ends the <span> with the first link
+    [1, body('<a href=1>Old<div><span hidden>a<a href=2>New</a></a>\n<button></button>')],
+    [1, body('<nobr>a<span hidden>b<div>c<nobr>d</nobr></div></nobr>\n<button></button>')],
+    [1, body('<form hidden><a href=1>t<div></form><a href=2>New</a>\n<button></button>')],
+    [1, '<!doctype html>Hello <template shadowrootmode="open">\n<button></button></template>'], // text starts the body, which hosts the shadow tree
+    [1, '<!doctype html><td><template shadowrootmode="open">\n<button></button></template>'], // and so does a dropped table part
+  ]);
+  check('list-item-orphan', [
+    [1, '<p>x</p><body><li>Tea</li>'], // a written <body>, however late, is no partial
+    [1, '<body><p>x</p><li>Tea</li>'],
+    [0, '<p>x</p><li>Tea</li>'],
+    [1, '<!doctype html><head><title>T</title><li>Tea</li>'], // a written <head> makes it a page
+    [1, '<button>Go</button><head><li>Tea</li>'], // even a late one
+    [0, '<p>x</p><body><ul><li>Tea</li></ul>'],
+  ]);
+});
+
 test('hiding is resolved from same-file CSS [ax]', () => {
   const page = (css, markup) => `<style>${css}</style>${markup}<p>end</p>`;
   const img = '<img src="a.png">';
