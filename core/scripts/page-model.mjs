@@ -594,7 +594,8 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
   // shortcut: no implied <head> or <colgroup>, and text alone does not start the body; add them if a rule comes to depend on them.
   const implies = !components && !host;
   const newElement = (tag, rawTag, component, attrs, from, to, parent, inForeign) => ({
-    tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign, math: inForeign && (tag === 'math' || (!!parent && parent.math && tag !== 'svg')),
+    tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign, math: false,
+    tpl: parent ? (parent.tag === 'template' && !parent.foreign ? parent : parent.tpl) : null, // the nearest HTML <template> around it
     inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert, root: parent ? parent.root : null,
     text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
     bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
@@ -634,7 +635,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     // Text outside <head> starts the body as a tag does.
     if (implies && !tree.body && (!el || ((el.tag === 'html' || el.tag === 'head') && !el.foreign)) && !isBlank(decodeCommonEntities(source.slice(from, to)))) { startBody('', base + from); el = open.current(); }
     if (!el) return;
-    if (el.tag === 'style' && !el.math && (!el.inTemplate || (el.root && !el.parent?.inert))) sheets.push({ root: el.root, css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
+    if (el.tag === 'style' && !el.math && (!el.tpl || el.tpl.root === el.tpl)) sheets.push({ root: el.root, css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
     if (el.inert) return;
     const text = decodeCommonEntities(source.slice(from, to));
     if (isBlank(text)) {
@@ -703,6 +704,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     }
     const parent = parentFor(tag);
     const el = newElement(tag, rawTag, component, attrs, base + index, base + end, parent, inForeign);
+    el.math = inside ? !!parent?.math : tag === 'math'; // the namespace changes only where foreign content starts
     readAttributes(el, components);
     if (tag === 'template' && !inForeign) {
       el.inTemplate = true;

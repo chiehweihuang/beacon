@@ -236,6 +236,10 @@ test('the implied body does not hide what a browser shows [ax]', () => {
     [0, '<!doctype html><html lang="en"><head><title>T</title><style>body button{display:none}</style></head><body><math><template><mtext>\n<button></button></mtext></template></math>'], // and page CSS reaches into it
     [0, '<!doctype html><body><svg width=9 height=9><template><foreignObject width=9 height=9><div>\n<button></button></div></foreignObject></template></svg>'], // an svg element named template shows nothing
     [1, '<!doctype html><body><math><template><style>button{display:none}</style></template></math>\n<button></button>'], // MathML has no style element
+    [0, '<!doctype html><body><svg><math><style>button{display:none}</style></math></svg>\n<button></button>'], // but an svg element named math holds an svg style
+    [0, '<!doctype html><body><div><template shadowrootmode=open><svg><template><style>button{display:none}</style></template></svg>\n<button></button></template></div>'], // an svg style counts wherever it sits in its tree
+    [1, '<!doctype html><body><div><template shadowrootmode=open><style>button{display:none}</style><svg><template><style>button{display:block}</style></template></svg>\n<button></button></template></div>'],
+    [1, '<!doctype html><body><div><template shadowrootmode=open><template><style>button{display:none}</style></template>\n<button></button></template></div>'], // a style in a plain <template> does not
     [1, '<!doctype html><body><label for=b>Tea</label><button id=b></button><div><template shadowrootmode=open>\n<button id=b></button></template></div>'], // a label names a control of its own tree
     [1, '<!doctype html><body><div><template shadowrootmode=open><label for=b>Tea</label><button id=b></button></template></div>\n<button id=b></button>'],
     [1, '<!doctype html><body><span id=n></span><div><template id=n shadowrootmode=open><span>Tea</span>\n<button aria-labelledby=n></button></template></div>'], // the declaring <template> is found by no id
