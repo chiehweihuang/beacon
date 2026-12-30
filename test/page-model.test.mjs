@@ -229,6 +229,10 @@ test('the implied body does not hide what a browser shows [ax]', () => {
     [1, body('<form hidden><a href=1>t<div></form><a href=2>New</a>\n<button></button>')],
     [1, '<!doctype html>Hello <template shadowrootmode="open">\n<button></button></template>'], // text starts the body, which hosts the shadow tree
     [1, '<!doctype html><td><template shadowrootmode="open">\n<button></button></template>'], // and so does a dropped table part
+    [1, '<!doctype html><body><div><template shadowrootmode="open"><style>template{display:none}</style>\n<button></button></template></div>'], // the declaring <template> is no element of the tree
+    [1, '<!doctype html><body><div><template shadowrootmode="open"><style>#n::before{content:"Tea"}</style><span id="n"></span></template></div><span id="n"></span>\n<button aria-labelledby="n"></button>'], // an id is looked up in its own tree
+    [0, '<!doctype html><body><div><template shadowrootmode="open"><span id="n"></span></template></div><span id="n">Go</span>\n<button aria-labelledby="n"></button>'],
+    [1, '<!doctype html><body><math><template shadowrootmode="open"><mtext>\n<button></button></mtext></template></math>'], // a MathML element named template is no template
   ]);
   check('list-item-orphan', [
     [1, '<p>x</p><body><li>Tea</li>'], // a written <body>, however late, is no partial

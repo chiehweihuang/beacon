@@ -704,14 +704,14 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     const parent = parentFor(tag);
     const el = newElement(tag, rawTag, component, attrs, base + index, base + end, parent, inForeign);
     readAttributes(el, components);
-    if (tag === 'template') {
+    if (tag === 'template' && !inForeign) {
       el.inTemplate = true;
       // A component's <template> is its markup, and a declarative shadow root is rendered.
       // Only the first such <template> of an element that may host a shadow tree becomes one.
       const hosted = !!parent && !parent.shadow && !inForeign && (SHADOW_HOSTS.has(parent.tag) || parent.tag.includes('-'));
       if (!components && !(hosted && /^(?:open|closed)$/i.test(attrs.get('shadowrootmode') || ''))) el.inert = true;
       else if (!components) { el.root = el; parent.shadow = true; } // its own <style> elements apply inside it, the page's do not
-    } else if (INERT.has(tag)) el.inert = true;
+    } else if (INERT.has(tag) && !(tag === 'template' && inForeign)) el.inert = true; // svg and MathML have no template
     if (!el.inert && !inForeign) {
       if (tag === 'html') tree.html ||= el;
       if (tag === 'body') tree.body ||= el;
@@ -761,7 +761,8 @@ function scopedCascade(css, nodeCount) {
     if (one) built.set(root, one);
   }
   if (!built.size) return null;
-  const match = (el) => { const one = built.get(el.root); return one ? one(el) : []; };
+  // The <template> that declares a shadow tree is no element of it: no rule matches it.
+  const match = (el) => { const one = el.root !== el && built.get(el.root); return one ? one(el) : []; };
   match.spent = () => lim.budget <= 0;
   return match;
 }
@@ -912,10 +913,14 @@ function countNames(nodes, referenced, components) {
 export function parsePage(text, { components = false } = {}) {
   const { nodes, sheets, labels, html, title } = buildTree(components ? text : maskExpressions(text), components);
   const stylesUnread = markHidden(nodes, sheets, components);
-  const ids = new Map();
+  // An id names an element of its own tree: the page, or one shadow tree.
+  const idMaps = new Map(), NO_IDS = new Map();
+  const idsOf = (el) => idMaps.get(el.root) || NO_IDS;
   for (const el of nodes) {
     const id = el.attrs.get('id');
-    if (id && !el.inert && !ids.has(id)) ids.set(id, el);
+    if (!id || el.inert) continue;
+    if (!idMaps.has(el.root)) idMaps.set(el.root, new Map());
+    if (!idMaps.get(el.root).has(id)) idMaps.get(el.root).set(id, el);
   }
   // true: a reference gives a name. null: it cannot be resolved in this file. false: it gives none.
   const referenced = (el) => {
@@ -924,7 +929,7 @@ export function parsePage(text, { components = false } = {}) {
     if (!value) return false;
     let unresolved = false;
     for (const id of htmlTokens(value)) {
-      const target = ids.get(id);
+      const target = idsOf(el).get(id);
       if (target ? (target.hidden ? target.whole : target.unsureIn ? Math.min(target.whole, target.plain) : target.plain) > 0 : id.includes(DYNAMIC)) return true;
       if (!target && components) unresolved = true;
     }
@@ -932,7 +937,7 @@ export function parsePage(text, { components = false } = {}) {
   };
   countNames(nodes, referenced, components);
   // The referenced element holds words of its own, not only an expression.
-  const provenReference = (el) => htmlTokens(el.attrs.get('aria-labelledby')).some((id) => { const t = ids.get(id); return !!t && (t.hidden ? t.whole > t.wholeDyn : t.plain > t.dyn); });
+  const provenReference = (el) => htmlTokens(el.attrs.get('aria-labelledby')).some((id) => { const t = idsOf(el).get(id); return !!t && (t.hidden ? t.whole > t.wholeDyn : t.plain > t.dyn); });
 
   const labelsFor = new Map();
   for (const label of labels) {
@@ -953,7 +958,7 @@ export function parsePage(text, { components = false } = {}) {
   // The control's own wrapping label, and whether labels point at its id. In a component file
   // every control with one id may belong to every label for it.
   const wrapping = (el) => (el.label && el.label.closed && (components || el.label.control === el) ? el.label : null);
-  const pointing = (el) => { const id = el.attrs.get('id'); return id && (components || ids.get(id) === el) && labelsFor.has(id) ? id : null; };
+  const pointing = (el) => { const id = el.attrs.get('id'); return id && (components || idsOf(el).get(id) === el) && labelsFor.has(id) ? id : null; };
   // Asking every control about every label of its id is quadratic, so each question is answered
   // once per id: up to two labels that say yes, for any control or for one unsure region. Two,
   // because one of them may be the asking control's own wrapping label, which is judged apart.
@@ -1022,7 +1027,7 @@ export function parsePage(text, { components = false } = {}) {
     isExpression,
     /** For a nameless element: it does hold text or a tooltip, which gives no usable name. */
     hasUnusedText: (el) => el.plain > 0 || el.unusable > 0
-      || htmlTokens(el.attrs.get('aria-labelledby')).some((id) => ids.has(id) && ids.get(id).unusable > 0),
+      || htmlTokens(el.attrs.get('aria-labelledby')).some((id) => idsOf(el).has(id) && idsOf(el).get(id).unusable > 0),
     /** The control's label holds only icon-font characters or text that may not be there. */
     hasUnsureLabel: (el) => someLabel(el, 'unsure', unsureLabel, (l) => unsureLabel(l) && null),
     /** Links, buttons, fields, images, frames and lists that CSS in this file hides. */
