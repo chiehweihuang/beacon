@@ -361,7 +361,7 @@ function buildCascade(sheets, lim) {
   const contextFits = (el, { compounds, hasChild }, i) => {
     if (i === 0) return true;
     for (let up = el.parent; up && lim.budget > 0; up = up.parent) {
-      if (up.tag === 'template') return false; // the root of a shadow tree: a selector does not cross it
+      if (up.root === up) return false; // the root of a shadow tree: a selector does not cross it
       if (fits(up, compounds[i - 1])) {
         if (contextFits(up, { compounds, hasChild }, i - 1)) return true;
         if (!hasChild) return false; // the nearest fit leaves the most ancestors: a farther one cannot do better
@@ -594,7 +594,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
   // shortcut: no implied <head> or <colgroup>, and text alone does not start the body; add them if a rule comes to depend on them.
   const implies = !components && !host;
   const newElement = (tag, rawTag, component, attrs, from, to, parent, inForeign) => ({
-    tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign,
+    tag, rawTag, component, attrs, index: from, end: to, parent, foreign: inForeign, math: inForeign && (tag === 'math' || (!!parent && parent.math && tag !== 'svg')),
     inTemplate: !!parent && parent.inTemplate, inert: !!parent && parent.inert, root: parent ? parent.root : null,
     text: 0, icons: 0, generated: 0, unsureText: 0, textAt: -1, host: parent ? null : host && host.el, blankText: tag === 'br' ? 1 : 0, closed: false, label: null, control: null,
     bound: null, kinds: null, spread: false, dynamicContent: false, dynText: 0, dyn: 0, wholeDyn: 0, classes: null,
@@ -634,7 +634,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
     // Text outside <head> starts the body as a tag does.
     if (implies && !tree.body && (!el || ((el.tag === 'html' || el.tag === 'head') && !el.foreign)) && !isBlank(decodeCommonEntities(source.slice(from, to)))) { startBody('', base + from); el = open.current(); }
     if (!el) return;
-    if (el.tag === 'style' && (!el.inTemplate || (el.root && !el.parent?.inert))) sheets.push({ root: el.root, css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
+    if (el.tag === 'style' && !el.math && (!el.inTemplate || (el.root && !el.parent?.inert))) sheets.push({ root: el.root, css: source.slice(from, to), media: el.attrs.get('media') || '', type: el.attrs.get('type') || '' });
     if (el.inert) return;
     const text = decodeCommonEntities(source.slice(from, to));
     if (isBlank(text)) {
@@ -711,7 +711,7 @@ function buildTree(source, components, tree = { nodes: [], sheets: [], labels: [
       const hosted = !!parent && !parent.shadow && !inForeign && (SHADOW_HOSTS.has(parent.tag) || parent.tag.includes('-'));
       if (!components && !(hosted && /^(?:open|closed)$/i.test(attrs.get('shadowrootmode') || ''))) el.inert = true;
       else if (!components) { el.root = el; parent.shadow = true; } // its own <style> elements apply inside it, the page's do not
-    } else if (INERT.has(tag) && !(tag === 'template' && inForeign)) el.inert = true; // svg and MathML have no template
+    } else if (INERT.has(tag) && !(tag === 'template' && el.math)) el.inert = true; // MathML shows what its `template` holds, svg does not
     if (!el.inert && !inForeign) {
       if (tag === 'html') tree.html ||= el;
       if (tag === 'body') tree.body ||= el;
@@ -918,7 +918,7 @@ export function parsePage(text, { components = false } = {}) {
   const idsOf = (el) => idMaps.get(el.root) || NO_IDS;
   for (const el of nodes) {
     const id = el.attrs.get('id');
-    if (!id || el.inert) continue;
+    if (!id || el.inert || el.root === el) continue; // the <template> that declares a shadow tree is in no tree
     if (!idMaps.has(el.root)) idMaps.set(el.root, new Map());
     if (!idMaps.get(el.root).has(id)) idMaps.get(el.root).set(id, el);
   }
@@ -939,8 +939,11 @@ export function parsePage(text, { components = false } = {}) {
   // The referenced element holds words of its own, not only an expression.
   const provenReference = (el) => htmlTokens(el.attrs.get('aria-labelledby')).some((id) => { const t = idsOf(el).get(id); return !!t && (t.hidden ? t.whole > t.wholeDyn : t.plain > t.dyn); });
 
-  const labelsFor = new Map();
+  // A label names a control of its own tree, as an id does.
+  const labelMaps = new Map(), NO_LABELS = new Map();
+  const labelsOf = (el) => labelMaps.get(el.root) || NO_LABELS;
   for (const label of labels) {
+    const labelsFor = labelMaps.get(label.root) || labelMaps.set(label.root, new Map()).get(label.root);
     const target = label.attrs.get('for') ?? (components ? label.attrs.get('htmlfor') : undefined);
     if (!target) continue;
     if (!labelsFor.has(target)) labelsFor.set(target, []);
@@ -958,19 +961,21 @@ export function parsePage(text, { components = false } = {}) {
   // The control's own wrapping label, and whether labels point at its id. In a component file
   // every control with one id may belong to every label for it.
   const wrapping = (el) => (el.label && el.label.closed && (components || el.label.control === el) ? el.label : null);
-  const pointing = (el) => { const id = el.attrs.get('id'); return id && (components || idsOf(el).get(id) === el) && labelsFor.has(id) ? id : null; };
+  const pointing = (el) => { const id = el.attrs.get('id'); return id && (components || idsOf(el).get(id) === el) && labelsOf(el).has(id) ? id : null; };
   // Asking every control about every label of its id is quadratic, so each question is answered
   // once per id: up to two labels that say yes, for any control or for one unsure region. Two,
   // because one of them may be the asking control's own wrapping label, which is judged apart.
   const answers = new Map();
   const indexed = new Set(labels);
-  const answerFor = (question, id, test) => {
-    let byId = answers.get(question);
-    if (!byId) answers.set(question, (byId = new Map()));
+  const answerFor = (question, el, id, test) => {
+    let byRoot = answers.get(question);
+    if (!byRoot) answers.set(question, (byRoot = new Map()));
+    let byId = byRoot.get(el.root);
+    if (!byId) byRoot.set(el.root, (byId = new Map()));
     let found = byId.get(id);
     if (!found) {
       byId.set(id, (found = new Map()));
-      for (const label of labelsFor.get(id)) {
+      for (const label of labelsOf(el).get(id)) {
         const region = test(label);
         if (region === false) continue;
         const list = found.get(region) || found.set(region, []).get(region);
@@ -988,7 +993,7 @@ export function parsePage(text, { components = false } = {}) {
     if (!id) return false;
     // Only a label that is in the index: a wrapping label inside MathML or SVG labels nothing.
     if (el.label && indexed.has(el.label) && forTarget(el.label) === id && holds(el.label)) return true;
-    const found = answerFor(question, id, test);
+    const found = answerFor(question, el, id, test);
     const other = (label) => label !== el.label;
     return !!found.get(null)?.some(other) || (!!el.unsureIn && !!found.get(el.unsureIn)?.some(other));
   };
