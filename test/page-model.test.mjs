@@ -1126,3 +1126,28 @@ test('labels by id: the wrapping label with for, a second label, and an empty on
   assert.equal(has('<label for="a"><input id="a" title="x"></label>'), false);
   assert.equal(has('<label for="a"><input id="a" title="x"></label><label for="a">Tea</label>'), true);
 });
+
+test('the stylesheet limits count the page and its shadow trees together', async () => {
+  const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
+  const list = (n, of) => Array.from({ length: n }, (_, i) => of(i)).join('');
+  // Matching steps: each tree alone spends half the budget. The last selector leaves 1, 0 or -1 steps.
+  const p = '<p></p>'.repeat(4494);
+  const rules = `p${'[a]'.repeat(246)}{display:none}`.repeat(44);
+  const steps = (k) => `<!doctype html><html><head><title>T</title><style>button::before{content:"Tea"}${rules}</style></head><body><button></button>${p}`
+    + `<div><template shadowrootmode=open><style>${rules}i${'[a]'.repeat(k)}{display:none}</style>${p}<i></i></template></div></body></html>`;
+  for (const [k, unread] of [[5, false], [6, true], [7, true]]) {
+    const page = parsePage(steps(k));
+    assert.equal(page.stylesUnread, unread, `steps, k=${k}`);
+    assert.equal(page.isNamed(page.elements.find((el) => el.tag === 'button')), !unread, `the name from CSS is withdrawn with the styles, k=${k}`);
+  }
+  // Pairs looked at and entries stored: half the limit in the page, half in one shadow tree, then one more.
+  const halves = {
+    pairs: [`${list(1000, (i) => `,p.c${i}`).slice(1)}{${list(1000, (i) => `content:attr(d${i});`)}}`, 'p{content:attr(extra)}'],
+    stored: [`${list(1000, (i) => `,.c${i}::before`).slice(1)}{${list(100, (i) => `content:attr(d${i});`)}}`, '.extra{display:block}'],
+  };
+  for (const [name, [css, extra]] of Object.entries(halves)) {
+    const page = (more) => parsePage(`<!doctype html><title>T</title><style>${css}</style><button></button><div><template shadowrootmode=open><style>${css}${more}</style></template></div>`);
+    assert.equal(page('').stylesUnread, false, `${name}: exactly at the limit is still read`);
+    assert.equal(page(extra).stylesUnread, true, `${name}: one more in the second tree is over the page's limit`);
+  }
+});
