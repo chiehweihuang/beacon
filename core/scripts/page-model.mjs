@@ -312,14 +312,14 @@ function lastDeclarations(rules) {
   flush();
   return out;
 }
-function buildCascade(sheets, nodeCount) {
+// `lim` holds the page's counters: every cascade of one page (its own and one per shadow tree) draws on them.
+function buildCascade(sheets, lim) {
   const rules = [];
   for (const { css, media } of sheets) {
     const state = mediaState(media.trim());
     if (state !== 'off') readStylesheet(css, state, rules);
   }
   const index = new Map(); // '#id' | '.class' | 'tag' | '*' -> selectors whose last compound needs it
-  let order = 0, pairs = 0;
   const parsed = new Map(); // prelude -> its selectors; a list the browser may drop is loose as a whole
   const selectorsOf = (prelude) => {
     if (!parsed.has(prelude)) {
@@ -330,7 +330,7 @@ function buildCascade(sheets, nodeCount) {
   };
   for (const { prelude, layered, block, ...declaration } of lastDeclarations(rules)) {
     for (const selector of selectorsOf(prelude)) {
-      if (++pairs > MAX_CASCADE_PAIRS) return TOO_LARGE;
+      if (++lim.pairs > MAX_CASCADE_PAIRS) return TOO_LARGE;
       const isContent = declaration.prop === 'content';
       if (isContent && !selector.pseudo) continue;
       // shortcut: layers are not ordered. A layered rule loses to any rule outside a layer, and
@@ -345,24 +345,22 @@ function buildCascade(sheets, nodeCount) {
       const { id, classes, tag, attrs } = selector.compounds[selector.compounds.length - 1];
       if (isContent && selector.loose && id === null && !classes.length && !tag && !attrs.length) continue; // nothing ties it to an element
       const key = id !== null ? `#${id}` : classes.length ? `.${classes[0]}` : tag || '*';
-      if (order >= MAX_CASCADE_ENTRIES) return TOO_LARGE; // counted where an entry is really stored
+      if (lim.order >= MAX_CASCADE_ENTRIES) return TOO_LARGE; // counted where an entry is really stored
       if (!index.has(key)) index.set(key, []);
-      index.get(key).push({ ...declaration, ...selector, state, weight, order: order++ });
+      index.get(key).push({ ...declaration, ...selector, state, weight, order: lim.order++ });
     }
   }
-  let budget = MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE;
-  let matched = 0;
   const fits = (el, c) => {
     // Comparing a long id or tag name costs as much as it is long.
-    budget -= 1 + c.classes.length + c.attrs.length + (c.long ??= ((c.id?.length || 0) + (c.tag?.length || 0) + c.classes.join('').length + c.attrs.join('').length) >>> 5);
-    return budget > 0 && (!c.tag || c.tag === el.tag) && (c.id === null || el.attrs.get('id') === c.id)
+    lim.budget -= 1 + c.classes.length + c.attrs.length + (c.long ??= ((c.id?.length || 0) + (c.tag?.length || 0) + c.classes.join('').length + c.attrs.join('').length) >>> 5);
+    return lim.budget > 0 && (!c.tag || c.tag === el.tag) && (c.id === null || el.attrs.get('id') === c.id)
       && c.attrs.every((a) => el.attrs.has(a)) && c.classes.every((k) => classesOf(el).has(k));
   };
   const classesOf = (el) => (el.classes ??= new Set(htmlTokens(el.attrs.get('class'))));
   // `el` fits compound i; do its ancestors fit the ones before it? Recursion depth <= MAX_COMPOUNDS.
   const contextFits = (el, { compounds, hasChild }, i) => {
     if (i === 0) return true;
-    for (let up = el.parent; up && budget > 0; up = up.parent) {
+    for (let up = el.parent; up && lim.budget > 0; up = up.parent) {
       if (up.tag === 'template') return false; // the root of a shadow tree: a selector does not cross it
       if (fits(up, compounds[i - 1])) {
         if (contextFits(up, { compounds, hasChild }, i - 1)) return true;
@@ -381,16 +379,16 @@ function buildCascade(sheets, nodeCount) {
         const last = rule.compounds.length - 1;
         if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) {
           found.push(rule);
-          budget -= 4; // a match is sorted and applied, which a miss is not
-          if (++matched > MAX_MATCHED) budget = 0;
-          if (Array.isArray(rule.value)) budget -= 2 * rule.value.length; // two passes of one lookup per attr() name
+          lim.budget -= 4; // a match is sorted and applied, which a miss is not
+          if (++lim.matched > MAX_MATCHED) lim.budget = 0;
+          if (Array.isArray(rule.value)) lim.budget -= 2 * rule.value.length; // two passes of one lookup per attr() name
         }
-        if (budget <= 0) return []; // a rule that shows the element may be among the unread ones
+        if (lim.budget <= 0) return []; // a rule that shows the element may be among the unread ones
       }
     }
     return found.sort((x, y) => x.order - y.order);
   };
-  match.spent = () => budget <= 0;
+  match.spent = () => lim.budget <= 0;
   return match;
 }
 
@@ -755,16 +753,16 @@ const isJudgedKind = (el) => (/^(?:button|textarea|select|img|iframe|ul|ol)$/.te
 function scopedCascade(css, nodeCount) {
   const byRoot = new Map();
   for (const sheet of css) { if (!byRoot.has(sheet.root)) byRoot.set(sheet.root, []); byRoot.get(sheet.root).push(sheet); }
+  const lim = { order: 0, pairs: 0, matched: 0, budget: MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE };
   const built = new Map();
   for (const [root, list] of byRoot) {
-    const one = buildCascade(list, nodeCount);
+    const one = buildCascade(list, lim);
     if (one === TOO_LARGE) return TOO_LARGE;
     if (one) built.set(root, one);
   }
   if (!built.size) return null;
-  let spent = false;
-  const match = (el) => { const one = built.get(el.root); if (!one) return []; const found = one(el); spent ||= one.spent(); return found; };
-  match.spent = () => spent;
+  const match = (el) => { const one = built.get(el.root); return one ? one(el) : []; };
+  match.spent = () => lim.budget <= 0;
   return match;
 }
 
