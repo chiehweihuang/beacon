@@ -1,0 +1,56 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { RULES, minus, readScan, markers, drift, unreliable } from '../tools/differential/lib.mjs';
+
+const [B, L] = RULES;
+const ok = { status: 0, signal: null };
+const scan = (findings, proc = ok, lines = 10) => readScan(proc, JSON.stringify({ findings }), lines);
+const f = (key, line, extra = {}) => ({ key, check: 'fail', location: `page.html:${line}`, ...extra });
+
+test('a scanner run that failed is never scored', () => {
+  assert.equal(scan([], { status: 7, signal: null }).why, 'exit');
+  assert.equal(scan([], { status: null, signal: 'SIGTERM' }).why, 'exit');
+  assert.equal(scan([], { status: 0, error: new Error('x') }).why, 'exit');
+  assert.equal(readScan(ok, '{"findings":[', 10).why, 'json');
+  assert.equal(readScan(ok, '{}', 10).why, 'shape');
+  assert.equal(scan([f(B, 'NaN')]).why, 'location');
+  assert.equal(scan([f(B, 11)]).why, 'location');
+  assert.equal(scan([f(B, 0)]).why, 'location');
+  assert.equal(scan([f(B, 2, { more_count: -1 })]).why, 'shape');
+});
+
+test('a good run gives per-rule line bags and keeps duplicates', () => {
+  const r = scan([f(B, 2), f(B, 2), f(L, 3), { key: 'other', check: 'fail', location: 'nowhere' }]);
+  assert.deepEqual([r.ok, r.aside, r[B], r[L]], [true, false, [2, 2], [3]]);
+});
+
+test('grouped and review-level findings set the page aside instead of failing it', () => {
+  assert.equal(scan([f(B, 2, { more_count: 3 })]).aside, true);
+  assert.equal(scan([{ key: L, check: 'review', location: 'page.html:2' }]).aside, true);
+});
+
+test('markers reads attribute names only and rejects bad ones', () => {
+  const node = (id, attributes, children = []) => ({ backendNodeId: id, attributes, children });
+  const m = markers(node(1, [], [node(2, ['class', 'data-n', 'data-n', '0']), node(3, ['data-n', '1'])]), 2);
+  assert.deepEqual([...m], [[2, 0], [3, 1]]);
+  assert.throws(() => markers(node(1, ['data-n', '5']), 2));
+  assert.throws(() => markers(node(1, ['data-n', 'x']), 2));
+  assert.throws(() => markers(node(1, [], [node(2, ['data-n', '0']), node(3, ['data-n', '0'])]), 2));
+});
+
+test('a miss that moves to another line or rule is one gone and one new', () => {
+  const side = (b, l) => ({ [B]: b, [L]: l });
+  const moved = drift(side([2, 3], []), side([3], []), side([2], []));
+  assert.deepEqual([moved.missNew, moved.missGone, moved.base.miss, moved.head.miss], [1, 1, 1, 1]);
+  const switched = drift(side([2], [4]), side([2], []), side([], [4]));
+  assert.deepEqual([switched.missNew, switched.missGone], [1, 1]);
+  const sameLine = drift(side([2, 2], []), side([2, 2], []), side([2], []));
+  assert.deepEqual([sameLine.missNew, sameLine.missGone, sameLine.extraNew], [1, 0, 0]);
+  assert.deepEqual(minus([2, 2, 3], [2]), [2, 3]);
+});
+
+test('one unreadable page in ten passes, two in ten fails, nothing scored fails', () => {
+  assert.equal(unreliable({ pages: 10, scored: 9, unverified: 1 }), false);
+  assert.equal(unreliable({ pages: 10, scored: 8, unverified: 2 }), true);
+  assert.equal(unreliable({ pages: 10, scored: 0, unverified: 0 }), true);
+});

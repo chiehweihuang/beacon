@@ -566,24 +566,34 @@ are RECORDED, never silently edited.
 - Heading order is judged on the AT-visible sequence (hidden headings excluded);
   `role="heading" aria-level` participates; native headings with `role="presentation|none"` do not (implemented in engine @8).
 
-<a id="wcag-criterion-coverage"></a>
 ### Chromium differential check (report-only, `tools/differential/check.mjs`)
 
-Each pull request that touches `core/scripts/` runs the scanner from the base branch and from the pull
-request against Chromium's accessibility tree on seeded synthetic pages (`tools/differential/pages.mjs`).
-For `button-name-missing` and `list-item-orphan` it compares source line and count, and the job summary
-reports how many pages started or stopped matching the browser.
+Each pull request that touches `core/scripts/` runs two copies of the scanner, the one at the pull request's
+base commit and the one in the merged result, on seeded synthetic pages (`tools/differential/pages.mjs`) and
+compares both with Chromium by rule, source line and count. The job summary reports how many pages started
+or stopped matching, and how many findings the change adds or removes on each side.
 
-- It reports and never gates. A scanner regression leaves the job green. The job fails only when the
-  measurement itself breaks (Chromium does not start, or more than a tenth of the pages cannot be read).
+- Two rules, two references. `button-name-missing` is compared with the accessibility tree: a button that
+  is not ignored and has no name. `list-item-orphan` is compared with DOM structure: a visible HTML `<li>`
+  whose parent element is not `ul`, `ol`, `menu` or `dir`. The list reference is not an accessibility-tree
+  test, so an `<li>` in an inert subtree still counts, and one whose parent is a shadow root does not.
+- It reports and never gates. A scanner regression leaves the job green.
+- The job fails when the measurement cannot be trusted: Chromium does not start or refuses to turn scripts
+  off, no page can be scored, or more than a tenth of the pages are unverified. A page is unverified when the
+  browser cannot show it is that page fully loaded with a DOM and an accessibility root, or when either
+  scanner exits non-zero, writes no readable result, or reports a line that is not in the file.
+- A page is set aside, and counted separately by cause, when a finding is grouped or review-level, when a
+  browser target carries no marker, or when the page already contains the marker text.
+- Two targets of one rule on one source line cannot be told apart, so a miss that moves between them is
+  not seen. A miss that moves to another line or another rule counts as one removed and one added.
 - The pages are synthetic. The check shows whether a change moved toward the browser on those shapes.
   It does not show how often a shape occurs on real sites.
-- A page with a grouped finding, a review-level finding, or an unnamed button the marker cannot reach is
-  set aside, because it cannot be scored per line.
-- It uses the Chrome already on the runner, so the zero-dependency ruling stands.
+- It uses the Chrome already on the runner, so the zero-dependency ruling stands. Tests for the parts that
+  need no browser: `test/differential-check.test.mjs`.
 - Update rule: a change to the page set or to the comparison changes the numbers. Say so in the pull
   request and do not compare across that change.
 
+<a id="wcag-criterion-coverage"></a>
 ## WCAG 2.2 A+AA criterion coverage — measured, not inherited
 
 This is the canonical, stable home for the claim every published report and README links
