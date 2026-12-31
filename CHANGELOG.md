@@ -93,6 +93,10 @@
 
 ### Fixed
 
+- **Unnamed input buttons are reported**: `<input type="button">` with no value, and `<input type="submit">`
+  with an explicitly empty value, have no accessible name in Chromium and were not reported. They now raise
+  `button-name-missing`. A submit or reset input with no `value` attribute keeps the browser's default name and
+  is not reported. Detector version `beacon-static-audit@23`: scores from @22 are not directly comparable.
 - The report no longer says reduced-motion handling is missing when the scanner found it.
 - One rule with both failed and unverified findings is shown as two groups instead of taking the
   first one's status.

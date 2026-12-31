@@ -432,7 +432,8 @@ test('a comparison names what changed between the two checks', () => withDir(dir
   const { skipped_hidden_by_css: _, ...summary } = audit.summary;
   writeFileSync(old, JSON.stringify({ ...audit, summary, metadata: { ...audit.metadata, engine_fingerprint: 'beacon-static-audit@19+ruleset.x' } }));
   const comparison = report(dir, audit, ['--previous', old]).html.split('id="comparison"')[1].split('</section>')[0];
-  assert.match(comparison, /工具版本（上次 beacon-static-audit@19，這次 beacon-static-audit@22）/);
+  const current = audit.metadata.engine_fingerprint.split('+')[0];
+  assert.ok(comparison.includes(`工具版本（上次 beacon-static-audit@19，這次 ${current}）`));
   assert.doesNotMatch(comparison, /檢查範圍、|、檢查方式/);
   if (audit.summary.skipped_hidden_by_css) assert.match(comparison, /上次沒有記錄這個數量/);
 }));
