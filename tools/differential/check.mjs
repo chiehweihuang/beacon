@@ -66,7 +66,7 @@ try {
 } catch (e) { fail(`browser setup refused: ${e.message}`); }
 
 const probe = `(()=>{const all=[];const walk=(r)=>{for(const e of r.querySelectorAll('*')){all.push(e);if(e.shadowRoot)walk(e.shadowRoot);}};walk(document);
-return JSON.stringify({href:location.href,ready:document.readyState,li:all.filter(e=>e.localName==='li'&&e.namespaceURI==='http://www.w3.org/1999/xhtml'&&e.checkVisibility({visibilityProperty:true})&&e.parentNode.nodeType===1&&!/^(UL|OL|MENU|DIR)$/.test(e.parentNode.nodeName)).map(e=>e.getAttribute('data-n'))})})()`;
+return JSON.stringify({href:location.href,ready:document.readyState,li:all.filter(e=>e.localName==='li'&&e.namespaceURI==='http://www.w3.org/1999/xhtml'&&e.checkVisibility({visibilityProperty:true})&&e.parentNode.nodeType===1&&!/^(UL|OL|MENU|DIR)$/.test(e.parentNode.nodeName)).map(e=>e.getAttribute('data-bdiff-n'))})})()`;
 
 // Asks the browser about one page. Throws unless it is provably this page, fully loaded, with a DOM and an AX root.
 async function reference(url, count, lineOf) {
@@ -97,10 +97,12 @@ const lostPages = []; const corpus = createHash('sha256');
 for (const [name, raw] of pages) {
   T.pages++; corpus.update(`${name}\0${raw}\0`);
   // The marker must not already mean something to the page (a selector on it would change what is measured).
-  if (raw.includes('data-n')) { T.aside++; T.asideWhy.marker++; continue; }
+  if (raw.includes('data-bdiff-n')) { T.aside++; T.asideWhy.marker++; continue; }
   let k = 0; const lineOf = [];
   // The same marked bytes go to the browser and to both scanners, so a marker cannot favour one side.
-  const html = raw.replace(/<(button|li)(?=[\s>\/])/gi, (m, t, at) => { lineOf[k] = raw.slice(0, at).split('\n').length; return `${m} data-n="${k++}"`; });
+  // Marked: button, li, input, and any element whose role attribute mentions button (a div made into a button is
+  // a button to the browser, and without a marker it could not be placed on a line).
+  const html = raw.replace(/<(?:(?:button|li|input)(?=[\s>\/])|[a-z][\w:-]*(?=\s[^<>]*?\brole\s*=\s*["']?[^"'<>]*button))/gi, (m, at) => { lineOf[k] = raw.slice(0, at).split('\n').length; return `${m} data-bdiff-n="${k++}"`; });
   const lineCount = html.split('\n').length;
   const dir = join(tmp, `p${T.pages}`); // one directory per page, so no URL is ever reused
   for (const v of Object.keys(roots)) { mkdirSync(join(dir, v), { recursive: true }); writeFileSync(join(dir, v, 'page.html'), html); }

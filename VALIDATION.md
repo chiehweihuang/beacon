@@ -583,7 +583,8 @@ or stopped matching, and how many findings the change adds or removes on each si
   browser cannot show it is that page fully loaded with a DOM and an accessibility root, or when either
   scanner exits non-zero, writes no readable result, or reports a line that is not in the file.
 - A page is set aside, and counted separately by cause, when a finding is grouped or review-level, when a
-  browser target carries no marker, or when the page already contains the marker text.
+  browser target carries no marker, or when the page already contains the marker text. Markers go on
+  `button`, `li`, `input` and any element whose `role` attribute mentions `button`.
 - Two targets of one rule on one source line cannot be told apart, so a miss that moves between them is
   not seen. A miss that moves to another line or another rule counts as one removed and one added.
 - The pages are synthetic. The check shows whether a change moved toward the browser on those shapes.

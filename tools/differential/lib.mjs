@@ -34,7 +34,7 @@ export function markers(root, count) {
   const walk = (n) => {
     const a = n.attributes || [];
     for (let i = 0; i < a.length; i += 2) {
-      if (a[i] !== 'data-n') continue;
+      if (a[i] !== 'data-bdiff-n') continue;
       const k = Number(a[i + 1]);
       if (!/^\d+$/.test(a[i + 1]) || k >= count || seen.has(k)) throw new Error('bad marker');
       seen.add(k); map.set(n.backendNodeId, k);

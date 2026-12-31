@@ -31,11 +31,11 @@ test('grouped and review-level findings set the page aside instead of failing it
 
 test('markers reads attribute names only and rejects bad ones', () => {
   const node = (id, attributes, children = []) => ({ backendNodeId: id, attributes, children });
-  const m = markers(node(1, [], [node(2, ['class', 'data-n', 'data-n', '0']), node(3, ['data-n', '1'])]), 2);
+  const m = markers(node(1, [], [node(2, ['class', 'data-bdiff-n', 'data-bdiff-n', '0']), node(3, ['data-bdiff-n', '1'])]), 2);
   assert.deepEqual([...m], [[2, 0], [3, 1]]);
-  assert.throws(() => markers(node(1, ['data-n', '5']), 2));
-  assert.throws(() => markers(node(1, ['data-n', 'x']), 2));
-  assert.throws(() => markers(node(1, [], [node(2, ['data-n', '0']), node(3, ['data-n', '0'])]), 2));
+  assert.throws(() => markers(node(1, ['data-bdiff-n', '5']), 2));
+  assert.throws(() => markers(node(1, ['data-bdiff-n', 'x']), 2));
+  assert.throws(() => markers(node(1, [], [node(2, ['data-bdiff-n', '0']), node(3, ['data-bdiff-n', '0'])]), 2));
 });
 
 test('a miss that moves to another line or rule is one gone and one new', () => {
