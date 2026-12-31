@@ -86,7 +86,7 @@ const SEV_REPEAT_CAP = 3;
 // => identical machine layer". Bump DETECTOR_VERSION when detection/scoring LOGIC changes;
 // the ruleset hash auto-changes when the scoring CONTRACT (weights/matrix/formula) changes.
 // External engine provenance is carried separately in audit.axe / audit.tier2.
-const DETECTOR_VERSION = 'beacon-static-audit@22';
+const DETECTOR_VERSION = 'beacon-static-audit@23';
 
 // A category with 1-2 total machine checks is a coin-flip denominator (a single fail
 // reads identically to a six-check 100) — too thin to trust alone, but no longer a reason
@@ -1276,7 +1276,7 @@ function scanFile(file, root, stats, findings) {
     // Text that Chromium leaves out of the name is a question for a person, not a failure: the
     // naming spec can be read the other way and a screen reader may still read it. So is a name
     // that is only an icon-font character: the browser has a name, but it says nothing.
-    const unusedText = (el, kind) => (page.hasUnusedText(el) ? {
+    const unusedText = (el, kind, unsure = false) => (unsure || page.hasUnusedText(el) ? {
       check: 'review',
       title: `${kind} has text or a tooltip, but the static scan could not confirm its accessible name`,
       description: `The static scan found something in this ${kind.toLowerCase()} but could not confirm that it gives a usable name: text inside a container such as <article> or <figure> or drawn in an SVG, a title attribute, only an icon-font character, or text that shows only at times (on hover, at some widths, under a CSS condition, or in a component property). A browser may still compute a name from it. Check in a browser or with a screen reader.`,
@@ -1306,12 +1306,29 @@ function scanFile(file, root, stats, findings) {
         code_before: excerpt(el),
       });
     }
-    for (const el of exposed('button')) {
+    for (const el of exposed('button', 'input')) {
       if (el.attrs.has('disabled') && isPresentational(el)) continue; // cannot be focused, so role=presentation holds
+      const input = el.tag === 'input';
+      let unsure = false;
+      if (input) {
+        const type = (el.attrs.get('type') || '').toLowerCase();
+        const value = el.attrs.get('value');
+        // Submit has a browser name if value is absent, but loses it for an explicit blank.
+        if (type !== 'button' && !(type === 'submit' && value !== undefined && isBlank(value))) continue;
+        if (!/^(?:|button|presentation|none)$/.test(roleOf(el)) || el.spread || el.bound?.has('role')
+          || page.isDynamic(el.attrs.get('role')) || el.bound?.has('id') || page.isDynamic(el.attrs.get('id'))) continue;
+        if (page.isNamedByAria(el) || page.hasLabel(el)) {
+          if (page.isLabelProven(el) || page.isNameProven(el)) addCheck(stats, 'keyboard', 'pass');
+          continue;
+        }
+        // An empty label can mask the value, and a blank value can mask the tooltip.
+        unsure = page.hasUnsureLabel(el) || (!isBlank(value) && (!hasValue(el, 'value') || page.hasEmptyLabel(el)))
+          || (hasValue(el, 'title') && (page.hasEmptyLabel(el) || (value !== undefined && isBlank(value))));
+      }
       const named = page.isNamed(el);
       const asLink = roleOf(el) === 'link'; // the role decides: Chromium exposes this button as a link
-      if (page.isNameProven(el)) addCheck(stats, asLink ? 'screenreader' : 'keyboard', 'pass');
-      if (named !== false) continue;
+      if (!unsure && page.isNameProven(el)) addCheck(stats, asLink ? 'screenreader' : 'keyboard', 'pass');
+      if (!unsure && named !== false) continue;
       addFinding(findings, stats, {
         key: asLink ? 'link-name-missing' : 'button-name-missing',
         category: asLink ? 'screenreader' : 'keyboard',
@@ -1321,8 +1338,9 @@ function scanFile(file, root, stats, findings) {
         affected_users: 'Screen-reader and voice-control users',
         location: at(el),
         description: `A ${asLink ? 'link' : 'button'} with no visible text or accessible label is hard to understand or activate by name.`,
-        fix: 'Add visible text, aria-label, or aria-labelledby.',
-        ...unusedText(el, asLink ? 'Link' : 'Button'),
+        ...(input ? { level: 'A' } : {}),
+        fix: input ? 'Give the input a descriptive value, aria-label, or aria-labelledby.' : 'Add visible text, aria-label, or aria-labelledby.',
+        ...unusedText(el, asLink ? 'Link' : 'Button', unsure),
         code_before: excerpt(el),
       });
     }

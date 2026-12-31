@@ -976,6 +976,39 @@ const auditOf = (css, body = '<button id="probe"></button>') => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 
+test('input buttons: missing names reach the button rule once, with their actual line', () => {
+  const three = '<div role="button"></div>\n<span role=button>x</span>\n<input type=button>';
+  const got = auditOf('', three).findings.filter((f) => f.key === 'button-name-missing');
+  assert.deepEqual(got.map((f) => [f.location, f.check]), [['a.html:1', 'fail'], ['a.html:3', 'fail']]);
+  assert.match(got[1].fix, /value/);
+  assert.equal(got[1].level, 'A');
+  check('button-name-missing', [
+    [1, '<input type=BUTTON value=" ">'], [1, '<input type=button data-value="Go" placeholder="Go">'],
+    [1, '<input type=button aria-labelledby="missing">'], [1, '<input type=button role=button>'],
+    [1, '<input type=submit value="">'], [1, '<input type=submit value="  ">'],
+    [0, '<input type=submit><input type=reset><input type=image>'],
+    [0, '<input type=button value="Go"><input type=button title="Go">'],
+    [0, '<input type=button aria-label="Go"><input type=submit value="" aria-label="Go">'],
+    [0, '<span hidden id="n">Go</span><input type=button aria-labelledby="n">'],
+    [0, '<label for="b">Go</label><input type=button id="b"><label>Go<input type=button></label>'],
+    [0, '<input type=button hidden><input type=button aria-hidden=true><div style="display:none"><input type=button></div>'],
+    [0, '<input type=button role=switch><input type=button role=link><input type="button ">'],
+  ], inBody);
+  check('input-label-missing', [[0, three]], inBody);
+});
+
+test('input buttons: uncertain names do not yield a failure or a pass', () => {
+  for (const markup of ['<input type=button value="&#xe001;">', '<input type=button title="Go" value="">', '<label for=b></label><input id=b type=button value="Go">']) {
+    const got = auditOf('', markup);
+    assert.deepEqual(got.button, ['review']);
+    assert.equal(got.keyboard.pass, 0);
+  }
+  assert.equal(auditOf('', '<input type=button value=Go><label>Play<input type=button></label>').keyboard.pass, 2);
+  const dynamic = '<input type="button" value={text}/><input type="button" {...props}/><input type="button" id={id}/><input type="button" role={role}/>';
+  check('button-name-missing', [[0, dynamic]], { ext: 'jsx' });
+  assert.equal(passes(dynamic, 'jsx').keyboard, 0);
+});
+
 test('repeated declarations in one rule are read in full, whatever their number', () => {
   const many = `${'b,'.repeat(20000)}b{${'display:block;'.repeat(3000)}}`; // 60 million pairs
   // The rule after the heavy one still decides, as in the browser.

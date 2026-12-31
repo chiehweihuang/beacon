@@ -1,7 +1,7 @@
 {
   "note": "Frozen wild regression corpus. Snapshots are real captured pages (gzipped); expected values were produced by the engine named below. Regenerate deliberately with beacon-benchmark-100/build-wild-corpus.mjs and explain every diff.",
-  "engine": "beacon-static-audit@22+ruleset.bde99ddc0571",
-  "built": "2026-08-09",
+  "engine": "beacon-static-audit@23+ruleset.bde99ddc0571",
+  "built": "2027-01-01",
   "sites": [
     {
       "id": 100020,
@@ -92,7 +92,7 @@
       "id": 100461,
       "url": "https://sina.com.cn",
       "score": 3,
-      "coverage": 48,
+      "coverage": 61,
       "keys": {
         "html-lang-missing": 1,
         "main-landmark-missing": 1,
@@ -106,7 +106,8 @@
         "canonical-missing": 1,
         "jsonld-missing": 1,
         "large-fixed-width": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "button-name-missing": 1
       }
     },
     {
@@ -542,7 +543,7 @@
     {
       "id": 102328,
       "url": "https://lazada.sg",
-      "score": 27,
+      "score": 29,
       "coverage": 61,
       "keys": {
         "html-lang-missing": 1,
@@ -587,7 +588,7 @@
     {
       "id": 102559,
       "url": "https://pavietnam.vn",
-      "score": 42,
+      "score": 43,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
