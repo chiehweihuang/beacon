@@ -86,7 +86,7 @@ const SEV_REPEAT_CAP = 3;
 // => identical machine layer". Bump DETECTOR_VERSION when detection/scoring LOGIC changes;
 // the ruleset hash auto-changes when the scoring CONTRACT (weights/matrix/formula) changes.
 // External engine provenance is carried separately in audit.axe / audit.tier2.
-const DETECTOR_VERSION = 'beacon-static-audit@24';
+const DETECTOR_VERSION = 'beacon-static-audit@25';
 
 // A category with 1-2 total machine checks is a coin-flip denominator (a single fail
 // reads identically to a six-check 100) — too thin to trust alone, but no longer a reason
@@ -1327,8 +1327,8 @@ function scanFile(file, root, stats, findings) {
       if (input) {
         const type = (el.attrs.get('type') || '').toLowerCase();
         const value = el.attrs.get('value');
-        // Submit has a browser name if value is absent, but loses it for an explicit blank.
-        if (type !== 'button' && !(type === 'submit' && value !== undefined && isBlank(value))) continue;
+        // Submit and reset keep the browser default only when value is absent.
+        if (type !== 'button' && !((type === 'submit' || type === 'reset') && value !== undefined && isBlank(value))) continue;
         if (!/^(?:|button|presentation|none)$/.test(roleOf(el)) || el.spread || el.bound?.has('role')
           || page.isDynamic(el.attrs.get('role')) || el.bound?.has('id') || page.isDynamic(el.attrs.get('id'))) continue;
         if (page.isNamedByAria(el) || page.hasLabel(el)) {
