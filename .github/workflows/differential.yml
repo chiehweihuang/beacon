@@ -1,0 +1,31 @@
+# Chromium differential check, REPORT-ONLY: compares the scanner at the pull request's base commit and the scanner in
+# the checked-out merge of the pull request with Chromium, on seeded synthetic pages. Unnamed buttons are compared with
+# the accessibility tree; orphan list items with DOM structure and visibility. It never gates a merge; read the summary.
+# Uses the Chrome already on the runner, so the repo stays dependency-free.
+name: differential
+on:
+  pull_request:
+    paths: ['core/scripts/**', 'tools/differential/**', '.github/workflows/differential.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check out the base commit beside this one
+        # The commit the pull request event names, not the branch tip, which can move while the job runs.
+        run: git worktree add "$RUNNER_TEMP/base" "${{ github.event.pull_request.base.sha }}"
+      - name: Compare both scanners with Chromium
+        env:
+          SEED: '1'
+          N: '400'
+        run: node tools/differential/check.mjs --base "$RUNNER_TEMP/base" --head . --expect 400
