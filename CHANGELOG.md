@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Chromium differential check** (`tools/differential/check.mjs`, workflow `differential`): on a pull request that
+  touches `core/scripts/`, CI compares the base and changed scanner with Chromium on seeded synthetic pages and reports
+  how many pages started or stopped matching. Report-only: it does not gate a merge.
 - **Report for three readers**: the first view states in plain language what visitors run into, and
   offers a message to copy for an engineer. Finding cards show location and code without opening the
   evidence. `generate-report.mjs --agent-output <path>` writes the compact agent task that the report

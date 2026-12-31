@@ -567,6 +567,23 @@ are RECORDED, never silently edited.
   `role="heading" aria-level` participates; native headings with `role="presentation|none"` do not (implemented in engine @8).
 
 <a id="wcag-criterion-coverage"></a>
+### Chromium differential check (report-only, `tools/differential/check.mjs`)
+
+Each pull request that touches `core/scripts/` runs the scanner from the base branch and from the pull
+request against Chromium's accessibility tree on seeded synthetic pages (`tools/differential/pages.mjs`).
+For `button-name-missing` and `list-item-orphan` it compares source line and count, and the job summary
+reports how many pages started or stopped matching the browser.
+
+- It reports and never gates. A scanner regression leaves the job green. The job fails only when the
+  measurement itself breaks (Chromium does not start, or more than a tenth of the pages cannot be read).
+- The pages are synthetic. The check shows whether a change moved toward the browser on those shapes.
+  It does not show how often a shape occurs on real sites.
+- A page with a grouped finding, a review-level finding, or an unnamed button the marker cannot reach is
+  set aside, because it cannot be scored per line.
+- It uses the Chrome already on the runner, so the zero-dependency ruling stands.
+- Update rule: a change to the page set or to the comparison changes the numbers. Say so in the pull
+  request and do not compare across that change.
+
 ## WCAG 2.2 A+AA criterion coverage — measured, not inherited
 
 This is the canonical, stable home for the claim every published report and README links

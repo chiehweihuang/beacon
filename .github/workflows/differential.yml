@@ -1,0 +1,29 @@
+# Chromium differential check, REPORT-ONLY: compares the scanner on the base branch and on the pull request with what
+# Chromium's accessibility tree says, on seeded synthetic pages. It never gates a merge; read the job summary.
+# Uses the Chrome already on the runner, so the repo stays dependency-free.
+name: differential
+on:
+  pull_request:
+    paths: ['core/scripts/**', 'tools/differential/**', '.github/workflows/differential.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check out the base branch beside this one
+        run: git worktree add "$RUNNER_TEMP/base" "origin/$GITHUB_BASE_REF"
+      - name: Compare both scanners with Chromium
+        env:
+          SEED: '1'
+          N: '400'
+        run: node tools/differential/check.mjs --base "$RUNNER_TEMP/base" --head .
