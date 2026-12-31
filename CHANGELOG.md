@@ -93,6 +93,11 @@
 
 ### Fixed
 
+- **List items hidden by a stylesheet are no longer reported**: in HTML files, a list item outside a list that a
+  page stylesheet hides (`display: none` or `visibility: hidden`, on the item or an ancestor) is not reported as
+  `list-item-orphan`. Hiding that depends on a media query, an interaction state or an unreadable stylesheet is
+  not treated as hidden. An inline style on another tag is no longer applied to a neighbouring list item, which
+  had hidden visible items from the scan. Detector version `beacon-static-audit@24`.
 - **Unnamed input buttons are reported**: `<input type="button">` with no value, and `<input type="submit">`
   with an explicitly empty value, have no accessible name in Chromium and were not reported. They now raise
   `button-name-missing`. A submit or reset input with no `value` attribute keeps the browser's default name and

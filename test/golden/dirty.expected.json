@@ -13,7 +13,7 @@
     ],
     "platform": "Web",
     "tool_version": "beacon codex static baseline",
-    "engine_fingerprint": "beacon-static-audit@23+ruleset.bde99ddc0571",
+    "engine_fingerprint": "beacon-static-audit@24+ruleset.bde99ddc0571",
     "confidence_level": "medium",
     "requires_live_audit": true,
     "audit_tier": "Tier 1 (static file scan only)",

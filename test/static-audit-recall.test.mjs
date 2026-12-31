@@ -29,6 +29,14 @@ ${body}
 const keys = (body, key) => audit(body).findings.filter((f) => f.key === key);
 const n = (body, key) => keys(body, key).length;
 
+test('orphan items: CSS exclusions count once, even with a button or link role', () => {
+  const result = audit('<style>.off{display:none}</style>' +
+    '<div class="off"><li>One</li><li role=button>Two</li><li role=link>Three</li></div>' +
+    '<ul><li class="off">Listed</li></ul><div><li>Visible</li></div>');
+  assert.equal(result.summary.skipped_hidden_by_css, 3);
+  assert.equal(result.findings.filter((f) => f.key === 'list-item-orphan').length, 1);
+});
+
 test('image names survive unquoted alt values without naming hidden images', () => {
   assert.equal(n('<a href="#"><img alt=Shop></a>', 'link-name-missing'), 0);
   assert.equal(n('<button><img alt=Go></button>', 'button-name-missing'), 0);
