@@ -157,6 +157,103 @@ test('the tree follows the HTML parser on stray table markup [ax]', () => {
   check('button-name-missing', [[1, '<button><title>Pour</title></button>']], inBody); // <title> is never rendered
 });
 
+test('selectors see the elements the HTML parser implies: html, body, tbody, tr [ax]', () => {
+  const page = (css, markup) => `<!doctype html><title>t</title><style>${css}</style>${markup}`;
+  const cell = '<table><tr><td>\n<button></button></td></tr></table>';
+  check('button-name-missing', [
+    [0, page('tbody>tr>td button{display:none}', '<table><td>\n<button></button></td></table>')], // tbody and tr are implied
+    [1, page('table>td button{display:none}', '<table><td>\n<button></button></td></table>')], // so td is no child of table
+    [0, page('body.x button{display:none}', '<p>hi</p><html lang="en"><body class="x">\n<button></button>')], // a late <body> adds its attributes
+    [1, page('tbody button{display:none}', '<table><thead><tr><th>\n<button></button></th></tr></thead></table>')], // thead implies no tbody
+    [0, page('tbody tbody button{display:none}', `<table><tr><td>${cell}</td></tr></table>`)],
+    [1, page('tbody+tbody button, tbody tbody button{display:none}', '<table><tr><td>a</td></tr><tr><td>\n<button></button></td></tr></table>')], // one tbody for both rows
+    [0, page('html>body>table>tbody>tr>td>button{display:none}', '<table><tbody><tr><td>\n<button></button></td></tr></tbody></table>')],
+    [0, page('body button{display:none}', '\n<button></button>')],
+    [0, page('', '<table><tr><td>\n<button>Save</button></td></tr></table>')],
+    [1, page('', '<svg aria-hidden="true"><foreignObject><div>x</div></foreignObject></svg>\n<button></button>')], // the <svg> starts the body, not the <div> in it
+  ]);
+  check('html-lang-missing', [
+    [0, '<meta charset="utf-8">\n<html <?php language_attributes(); ?>><p>Tea</p>'], // a late <html> keeps what may set the language
+    [0, '<script>1</script><html :lang="locale"><p>Tea</p>'],
+    [1, '<meta charset="utf-8">\n<html><p>Tea</p>'],
+  ]);
+  check('list-item-orphan', [
+    [0, '<li><a href="/tea">Tea</a></li>'], // a partial for a list elsewhere
+    [1, '<body><li><a href="/tea">Tea</a></li></body>'],
+    [2, '<!doctype html><html lang="en"><head><title>t</title></head><li>a</li><li>b</li></html>'], // a whole page may leave <body> out
+  ]);
+  check('button-name-missing', [[0, '<style>body>button{display:none}</style><div>x</div><html><head><title>T</title><body>\n<button></button>']]); // a late <head> holds nothing
+});
+
+test('the implied body does not hide what a browser shows [ax]', () => {
+  const page = (css, markup) => `<!doctype html><title>t</title><style>${css}</style>${markup}`;
+  const cols = 'body button{display:none}tbody button{display:block}';
+  check('button-name-missing', [
+    // </body> leaves the body open: what follows is still its child
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>html>button{display:none}</style></head><body><head></body>\n<button></button></html>'],
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>html>button{display:none}</style></head><body><p>x</p></body></html>\n<button></button>'],
+    [0, '<!doctype html><html lang="en"><head><title>T</title><style>body>div>button{display:none}</style></head><body><div>x</body>\n<button></button></html>'], // and the <div> too
+    [1, page(cols, '<table><colgroup><col><tr><td>\n<button></button></td></tr></table>')], // <tr> ends an open <colgroup>
+    [1, page(cols, '<table><colgroup><col></colgroup><tr><td>\n<button></button></td></tr></table>')],
+    [1, page(cols, '<table><caption>Tea<tr><td>\n<button></button></td></tr></table>')], // and an open <caption>
+    [0, page('body button{display:block}tbody button{display:none}', '<table><colgroup><col><tr><td>\n<button></button></td></tr></table>')],
+    [1, page('body button{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')], // page CSS stops at a shadow root
+    [1, '<!doctype html><html lang="en"><head><title>t</title><style>body button{display:none}</style></head><body><div><template shadowrootmode="open">\n<button></button></template></div></body></html>'],
+    [0, page('body div{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')], // a hidden host hides its shadow tree
+    [0, page('body button{display:none}', '<div><template shadowrootmode="open"><p>x</p></template></div>\n<button></button>')],
+    [1, page('body .x{display:none}', '<h2 class=x>Old<h3>New\n<button></button></h3>')], // a heading ends the heading before it
+    [1, page('body .x{display:none}', '<h2 class=x>Old</h2><h3>New\n<button></button></h3>')],
+    [0, page('body .x{display:none}', '<h2 class=x>Old<span>New\n<button></button></span></h2>')],
+    [1, page('.tab-panel{display:none}.tabs .tab-panel{display:block}', '<div class="tabs"><template shadowrootmode="open"><div class="tab-panel">\n<button></button></div></template></div>')], // neither rule reaches in
+    [1, page('button{display:none}', '<div><template shadowrootmode="open">\n<button></button></template></div>')],
+    [1, page('', '<table><thead hidden><tr><th>H<colgroup><col><tbody><tr><td>\n<button></button></table>')], // the stray <colgroup> is dropped, <tbody> ends the hidden <thead>
+    [1, page('.x{display:none}', '<table><tr><td class=x>Old<caption>C<td>\n<button></button></table>')],
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>body button{display:none}html>body>p>button{display:block}</style></head><body><p>x</p></body><body><p>\n<button></button></p>'], // a second <body> adds no element
+    [1, '<!doctype html><body><svg><html></html></svg>\n<button></button>'], // </html> inside <svg> ends the svg element of that name
+    [1, page('body>h3 button{display:none}', '<h2><form><span></form><h3>Tea\n<button></button></h3>')], // </form> leaves the <span> open
+    [0, page('body>h3 button{display:none}', '<h2><form><span></span></form><h3>Tea\n<button></button></h3>')],
+    [1, '<!doctype html><div><template shadowrootmode="open"><body hidden></body></template></div>\n<button></button>'], // a <body> tag in a template is ignored
+    [1, page('tbody button{display:none}', '<table><tr><td>Tea</td></tr><caption>\n<button></button></caption></table>')], // a late <caption> is the table's child
+    [0, page('body button{display:none}', '<div><template shadowrootmode="open"><style>button{display:none}</style>\n<button></button></template></div>')], // a shadow tree's own <style> applies in it
+    [1, page('button{display:none}', '<div><template shadowrootmode="open"><style>button{display:block}</style>\n<button></button></template></div>')],
+    [1, page('.x{display:none}', '<a class=x href=1>Old<div>t <a href=2>New</a></div></body>\n<button></button>')], // a block in a nested link is moved out of the first
+    [0, page('body button{display:none}', '<a href="/t">t<template shadowrootmode="open"><p>x</p></template></a>\n<button></button>')],
+    [1, page('.x{display:none}', '<nobr class=x>Old<nobr>b</nobr></body>\n<button></button>')], // nor does <nobr> nest in itself
+    [1, '<!doctype html><html lang="en"><head><title>T</title><style>body>button{display:none}html>body>button{display:block}</style><head>\n<button></button>'], // a second <head> is ignored
+    [1, '<head><title>T</title><style>h3 button{display:none}</style></body><template shadowrootmode="open"><button hidden></button>\n<button></button>'], // </body> in the head starts the body, which hosts the shadow tree
+    [1, body('<form hidden><form></form><div></form>\n<button></button>')], // a <form> in a <form> is ignored, so the first </form> ends the outer one
+    [1, body('<table><form hidden><tbody><tr><td>x</td></tr></form><tr><td>\n<button></button></td></tr></tbody></table>')], // a <form> directly in a table holds nothing
+    [1, body('<a href=1><span hidden>Old<p><a href=2>New</a></p></a>\n<button></button>')], // the nested link ends the <span> with the first link
+    [1, body('<a href=1>Old<div><span hidden>a<a href=2>New</a></a>\n<button></button>')],
+    [1, body('<nobr>a<span hidden>b<div>c<nobr>d</nobr></div></nobr>\n<button></button>')],
+    [1, body('<form hidden><a href=1>t<div></form><a href=2>New</a>\n<button></button>')],
+    [1, '<!doctype html>Hello <template shadowrootmode="open">\n<button></button></template>'], // text starts the body, which hosts the shadow tree
+    [1, '<!doctype html><td><template shadowrootmode="open">\n<button></button></template>'], // and so does a dropped table part
+    [1, '<!doctype html><body><div><template shadowrootmode="open"><style>template{display:none}</style>\n<button></button></template></div>'], // the declaring <template> is no element of the tree
+    [1, '<!doctype html><body><div><template shadowrootmode="open"><style>#n::before{content:"Tea"}</style><span id="n"></span></template></div><span id="n"></span>\n<button aria-labelledby="n"></button>'], // an id is looked up in its own tree
+    [0, '<!doctype html><body><div><template shadowrootmode="open"><span id="n"></span></template></div><span id="n">Go</span>\n<button aria-labelledby="n"></button>'],
+    [1, '<!doctype html><body><math><template shadowrootmode="open"><mtext>\n<button></button></mtext></template></math>'], // a MathML element named template is no template
+    [0, '<!doctype html><html lang="en"><head><title>T</title><style>body button{display:none}</style></head><body><math><template><mtext>\n<button></button></mtext></template></math>'], // and page CSS reaches into it
+    [0, '<!doctype html><body><svg width=9 height=9><template><foreignObject width=9 height=9><div>\n<button></button></div></foreignObject></template></svg>'], // an svg element named template shows nothing
+    [1, '<!doctype html><body><math><template><style>button{display:none}</style></template></math>\n<button></button>'], // MathML has no style element
+    [0, '<!doctype html><body><svg><math><style>button{display:none}</style></math></svg>\n<button></button>'], // but an svg element named math holds an svg style
+    [0, '<!doctype html><body><div><template shadowrootmode=open><svg><template><style>button{display:none}</style></template></svg>\n<button></button></template></div>'], // an svg style counts wherever it sits in its tree
+    [1, '<!doctype html><body><div><template shadowrootmode=open><style>button{display:none}</style><svg><template><style>button{display:block}</style></template></svg>\n<button></button></template></div>'],
+    [1, '<!doctype html><body><div><template shadowrootmode=open><template><style>button{display:none}</style></template>\n<button></button></template></div>'], // a style in a plain <template> does not
+    [1, '<!doctype html><body><label for=b>Tea</label><button id=b></button><div><template shadowrootmode=open>\n<button id=b></button></template></div>'], // a label names a control of its own tree
+    [1, '<!doctype html><body><div><template shadowrootmode=open><label for=b>Tea</label><button id=b></button></template></div>\n<button id=b></button>'],
+    [1, '<!doctype html><body><span id=n></span><div><template id=n shadowrootmode=open><span>Tea</span>\n<button aria-labelledby=n></button></template></div>'], // the declaring <template> is found by no id
+  ]);
+  check('list-item-orphan', [
+    [1, '<p>x</p><body><li>Tea</li>'], // a written <body>, however late, is no partial
+    [1, '<body><p>x</p><li>Tea</li>'],
+    [0, '<p>x</p><li>Tea</li>'],
+    [1, '<!doctype html><head><title>T</title><li>Tea</li>'], // a written <head> makes it a page
+    [1, '<button>Go</button><head><li>Tea</li>'], // even a late one
+    [0, '<p>x</p><body><ul><li>Tea</li></ul>'],
+  ]);
+});
+
 test('hiding is resolved from same-file CSS [ax]', () => {
   const page = (css, markup) => `<style>${css}</style>${markup}<p>end</p>`;
   const img = '<img src="a.png">';
@@ -666,6 +763,11 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
     'expression openers': (n) => '{{</ <?php '.repeat(n),
     'spaces inside a selector': (n) => `<style>.a${' '.repeat(n)}.b{display:none}</style><p class=b>x`,
     'svg breakouts': (n) => '<svg><g><p>'.repeat(n / 2),
+    'forms closed over open blocks': (n) => '<form>'.repeat(n / 4) + '<div>'.repeat(n / 4) + '</form>'.repeat(n / 4),
+    'one form closed over many open blocks, repeated': (n) => '<form><div><div></form>'.repeat(n / 4),
+    'links opened over blocks in svg': (n) => `<svg>${'<a>'.repeat(n / 4)}<desc>${'<div>'.repeat(n / 4)}${'<a></a>'.repeat(n / 4)}`,
+    'links nested through blocks': (n) => '<a href=1><div><span>'.repeat(n / 4),
+    'a stylesheet in every shadow tree': (n) => '<x-c><template shadowrootmode=open><style>p{display:none}</style><p>a</p><button>ok</button></template></x-c>'.repeat(n / 20),
     'selector and declaration pairs that store nothing': (n) => `<style>${'a,'.repeat(n)}a{${Array.from({ length: n / 10 }, (_, i) => `content:attr(a${i});`).join('')}}</style><p>x`,
     'nested blocks under a long unreadable list': (n) => `<style>${'a:x,'.repeat(n / 2)}a{${'@media all{display:none}'.repeat(n / 10)}}</style><p>x`,
     'one long attribute read by many rules': (n) => { const k = Array.from({ length: n / 200 }, (_, i) => i); return `<style>${k.map((i) => `.k${i}::before{content:attr(title)}`).join('')}</style><button class="${k.map((i) => `k${i}`).join(' ')}" title="${'\uf00d'.repeat(n * 2)}"></button>`; },
@@ -794,7 +896,7 @@ test('hostile input: the model stays linear and never overflows the stack', asyn
   const few = compared(5000), many = compared(20000);
   assert.ok(many < Math.max(few, 20) * 9, `comparisons in component code: ${few.toFixed(0)} ms -> ${many.toFixed(0)} ms for 4x input`);
   const page = '<div><a href="#">Tea</a><img src=x alt=y></div>\n'.repeat(5e6 / 48);
-  assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48), 'a 5 MB page is read whole');
+  assert.equal(parsePage(page).exposed.length, 3 * Math.floor(5e6 / 48) + 2, 'a 5 MB page is read whole'); // + the implied html and body
 });
 
 // Passes per category for one file: a pass is a claim too.
@@ -1033,4 +1135,29 @@ test('labels by id: the wrapping label with for, a second label, and an empty on
   assert.equal(has('<label for="a">Tea <input id="a"></label>'), true);
   assert.equal(has('<label for="a"><input id="a" title="x"></label>'), false);
   assert.equal(has('<label for="a"><input id="a" title="x"></label><label for="a">Tea</label>'), true);
+});
+
+test('the stylesheet limits count the page and its shadow trees together', async () => {
+  const { parsePage } = await import(pathToFileURL(join(SCRIPTS, 'page-model.mjs')).href);
+  const list = (n, of) => Array.from({ length: n }, (_, i) => of(i)).join('');
+  // Matching steps: each tree alone spends half the budget. The last selector leaves 1, 0 or -1 steps.
+  const p = '<p></p>'.repeat(4494);
+  const rules = `p${'[a]'.repeat(246)}{display:none}`.repeat(44);
+  const steps = (k) => `<!doctype html><html><head><title>T</title><style>button::before{content:"Tea"}${rules}</style></head><body><button></button>${p}`
+    + `<div><template shadowrootmode=open><style>${rules}i${'[a]'.repeat(k)}{display:none}</style>${p}<i></i></template></div></body></html>`;
+  for (const [k, unread] of [[5, false], [6, true], [7, true]]) {
+    const page = parsePage(steps(k));
+    assert.equal(page.stylesUnread, unread, `steps, k=${k}`);
+    assert.equal(page.isNamed(page.elements.find((el) => el.tag === 'button')), !unread, `the name from CSS is withdrawn with the styles, k=${k}`);
+  }
+  // Pairs looked at and entries stored: half the limit in the page, half in one shadow tree, then one more.
+  const halves = {
+    pairs: [`${list(1000, (i) => `,p.c${i}`).slice(1)}{${list(1000, (i) => `content:attr(d${i});`)}}`, 'p{content:attr(extra)}'],
+    stored: [`${list(1000, (i) => `,.c${i}::before`).slice(1)}{${list(100, (i) => `content:attr(d${i});`)}}`, '.extra{display:block}'],
+  };
+  for (const [name, [css, extra]] of Object.entries(halves)) {
+    const page = (more) => parsePage(`<!doctype html><title>T</title><style>${css}</style><button></button><div><template shadowrootmode=open><style>${css}${more}</style></template></div>`);
+    assert.equal(page('').stylesUnread, false, `${name}: exactly at the limit is still read`);
+    assert.equal(page(extra).stylesUnread, true, `${name}: one more in the second tree is over the page's limit`);
+  }
 });

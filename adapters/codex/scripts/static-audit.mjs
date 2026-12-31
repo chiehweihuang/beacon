@@ -86,7 +86,7 @@ const SEV_REPEAT_CAP = 3;
 // => identical machine layer". Bump DETECTOR_VERSION when detection/scoring LOGIC changes;
 // the ruleset hash auto-changes when the scoring CONTRACT (weights/matrix/formula) changes.
 // External engine provenance is carried separately in audit.axe / audit.tier2.
-const DETECTOR_VERSION = 'beacon-static-audit@21';
+const DETECTOR_VERSION = 'beacon-static-audit@22';
 
 // A category with 1-2 total machine checks is a coin-flip denominator (a single fail
 // reads identically to a six-check 100) — too thin to trust alone, but no longer a reason
@@ -1251,7 +1251,7 @@ function scanFile(file, root, stats, findings) {
     // a capitalised component, inside a <template>, or carries any role is not judged.
     for (const el of page.elements) {
       const { parent } = el;
-      if (el.tag !== 'li' || !parent || !visible(el.index)) continue;
+      if (el.tag !== 'li' || !parent || (parent.implied && !parent.written && !page.html) || !visible(el.index)) continue; // a partial's own <li> has no written parent
       if (/^(?:ul|ol|menu|dir)$/.test(parent.tag) || htmlTokens(parent.attrs.get('role')).length
         || parent.rawTag.includes('-') || /^[A-Z]/.test(parent.rawTag) || parent.inTemplate) continue;
       addFinding(findings, stats, {

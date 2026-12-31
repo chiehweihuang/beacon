@@ -22,11 +22,15 @@
 
 - **Page model** (`core/scripts/page-model.mjs`): one tokenizer and tree for the static
   scanner, with decoded attributes, inert content, an ID index, same-file CSS hiding and
-  accessible names.
+  accessible names. In a whole HTML file the tree holds the `html`, `body`, `tbody` and `tr`
+  elements the parser implies where their tags are left out, so selectors that name them
+  match as they do in a browser for those pages. `</body>` and `</html>` leave the body
+  open, a table part ends an open `caption` or `colgroup`, a heading ends the heading
+  before it, and page CSS does not apply inside a declarative shadow root.
 
 ### Changed
 
-- **Engine bumped `beacon-static-audit@19` → `@21`** (`@20` was never released). Scores are not
+- **Engine bumped `beacon-static-audit@19` → `@22`** (`@20` and `@21` were never released). Scores are not
   comparable with `@19` and can move either way; keep the old report when you compare.
 - **New failures**, all scored as critical, so a page can score lower: an `<li>` outside a list
   (`list-item-orphan`), alt text that is only the file name (`image-alt-missing`), elements with
