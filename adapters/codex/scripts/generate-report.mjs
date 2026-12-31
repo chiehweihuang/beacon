@@ -4,18 +4,20 @@
  *
  * Usage:
  *   node generate-report.mjs <audit-json-path> [--previous <old-audit-json>] [--output <path>]
+ *        [--agent-output <path>]   also write the agent task shown in the report as a JSON file
  *
  * Input: audit-results.json (structured audit data)
  * Output: Interactive HTML report (Lighthouse-style)
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, statSync, lstatSync } from 'fs';
 import { resolve, dirname, basename, join } from 'path';
 import { fileURLToPath } from 'node:url';
 import { REPORT_STYLES } from './report-styles.mjs';
 import { renderFinding, renderCategory } from './report-components.mjs';
 import { REPORT_INTERACTIONS } from './report-interactions.mjs';
 import { JURISDICTIONS, legalExposureFor } from './jurisdictions.mjs';
+import { buildAgentTask, compareFindings, isMeasuredVariant, notJudged, ownerAsks, plainImpact, textKey, UNREAD_NAME_TEXT } from './report-readers.mjs';
 
 // Product version, read at RUNTIME from wherever this script actually lives -- never
 // injected at build time (the known release trap: a version-stamped generated file lags
@@ -48,17 +50,19 @@ const productVersion = readProductVersion();
 
 const args = process.argv.slice(2);
 if (args.length === 0) {
-  console.error('Usage: node generate-report.mjs <audit-json> [--previous <old-json>] [--output <path>]');
+  console.error('Usage: node generate-report.mjs <audit-json> [--previous <old-json>] [--output <path>] [--agent-output <path>]');
   process.exit(1);
 }
 
 const auditPath = resolve(args[0]);
 let previousPath = null;
 let outputPath = null;
+let agentOutputPath = null;
 
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--previous' && args[i + 1]) previousPath = resolve(args[++i]);
   if (args[i] === '--output' && args[i + 1]) outputPath = resolve(args[++i]);
+  if (args[i] === '--agent-output' && args[i + 1]) agentOutputPath = resolve(args[++i]);
 }
 
 const audit = JSON.parse(readFileSync(auditPath, 'utf8'));
@@ -103,6 +107,30 @@ function buildSlug(audit) {
 function titleHost(audit) {
   const raw = audit?.metadata?.scope || audit?.metadata?.url || '';
   try { return new URL(raw).hostname.replace(/^www\./, ''); } catch { return raw || 'Project'; }
+}
+
+// An output named like an input would destroy it: the report is written after the audit is read.
+// Paths are compared as files, not as text: a hard link or a directory alias is the same file.
+function fileIdentity(path) {
+  // bigint: as a Number a Windows file id loses its low bits, and two files in one folder compare equal.
+  try { const s = statSync(path, { bigint: true }); return `file ${s.dev}:${s.ino}`; } catch { /* not there yet */ }
+  try { if (lstatSync(path).isSymbolicLink()) return null; } catch { /* no link either */ } // points at a file that does not exist yet
+  const rest = [];
+  for (let dir = path; ; dir = dirname(dir)) { // the nearest folder that exists decides where the new file lands
+    try { return `path ${[realpathSync(dir), ...rest].join('/')}`; } catch { rest.unshift(basename(dir)); }
+    if (dirname(dir) === dir) return null;
+  }
+}
+function refuseOverwrite() {
+  const stop = (message) => { console.error(`Error: ${message}`); process.exit(1); };
+  const inputs = [['the audit', auditPath], ['the --previous', previousPath]].filter(([, p]) => p).map(([name, p]) => [name, p, fileIdentity(p)]);
+  const outputs = [['--output', outputPath], ['--agent-output', agentOutputPath]].filter(([, p]) => p).map(([name, p]) => [name, p, fileIdentity(p)]);
+  for (const [flag, out, id] of outputs) {
+    if (!id) stop(`${flag} cannot be checked against the input files, because it is a link to a file that does not exist: ${out}`);
+    const hit = inputs.find(([, , other]) => other === id);
+    if (hit) stop(`${flag} would overwrite ${hit[0]} file: ${out}`);
+  }
+  if (outputs.length === 2 && outputs[0][2] === outputs[1][2]) stop(`--output and --agent-output name the same file: ${outputPath}`);
 }
 
 if (!outputPath) {
@@ -415,13 +443,33 @@ const FINDING_I18N = {
     zh: { title: '圖片缺少 alt text', description: '沒有 alt text 的圖片可能在 assistive technology 中沉默或被不清楚地朗讀。', fix: '為有意義的圖片加入 alt text；純裝飾圖片使用 alt=""。', standard: 'WCAG 1.1.1 要求所有非文字內容都要有文字替代：功能性圖片（如圖示按鈕）替代文字描述其功能，資訊性圖片描述其內容，純裝飾圖片則必須明確標記（alt=""、aria-hidden 或 role="presentation"）讓輔助科技略過。本檢查不判斷圖片是否為裝飾，未標記本身即是違規，修正時依上述準則二選一。' },
     en: { title: 'Image is missing alt text', description: 'An image without alt text is silent or announced poorly by assistive technology.', fix: 'Add meaningful alt text, or alt="" for purely decorative images.', standard: 'WCAG 1.1.1 requires every non-text content item to have a text alternative: functional images (e.g. icon buttons) take their function as the alt text, informative images describe their content, and purely decorative images must be explicitly marked (alt="", aria-hidden, or role="presentation") so assistive tech skips them. This check does not judge whether an image is decorative — being unmarked is itself the violation; fix by choosing one of the above.' },
   },
+  'image-alt-filename': {
+    zh: { title: '圖片的 alt text 只有檔名', description: 'Alt text 和圖片檔名相同，沒有說明圖片內容。', fix: '在 alt text 寫出圖片要傳達的內容；純裝飾圖片使用 alt=""。', standard: 'WCAG 1.1.1 要求文字替代能達到和圖片相同的目的；檔名做不到（WCAG 失敗案例 F30）。' },
+    en: { title: 'Image alt text is only its file name', description: 'The alt text repeats the image file name, which says nothing about the image.', fix: 'Describe the purpose of the image in the alt text, or use alt="" if it is purely decorative.', standard: 'WCAG 1.1.1 requires a text alternative that serves the same purpose as the image; a file name does not (WCAG failure F30).' },
+  },
   'list-non-li-child': {
     zh: { title: 'List 含有非 list-item 直接子元素', description: '<ul>/<ol> 的直接子元素不是 <li>、<script> 或 <template>，screen reader 可能無法正確朗讀 list 或 item count。', fix: '讓 <li> 成為唯一結構子元素；或在不可避免的非標準結構中使用 role="list"/role="listitem"。', standard: 'WCAG 1.3.1 要求清單的結構關係要能以程式化方式辨識；<ul>/<ol> 的直接子元素若不是 <li>，screen reader 可能無法正確朗讀清單或項目數量。' },
     en: { title: 'List contains a non-list-item child', description: 'A <ul>/<ol> has a direct child that is not <li>, <script>, or <template>. Screen readers may not announce the list or its item count correctly.', fix: 'Make <li> the only structural child; move wrapper elements inside an <li>, or use role="list"/role="listitem" if a non-standard structure is unavoidable.', standard: "WCAG 1.3.1 requires a list's structural relationships to be programmatically determinable; if a <ul>/<ol>'s direct child isn't <li>, a screen reader may not announce the list or its item count correctly." },
   },
+  'list-item-orphan': {
+    zh: { title: 'List item 不在 list 內', description: '<li> 的父元素不是 <ul>、<ol> 或 <menu>，輔助科技可能無法判斷它在清單中的位置。', fix: '將這些 <li> 包進 <ul> 或 <ol>，或讓容器使用 role="list"。', standard: 'WCAG 1.3.1 要求清單的結構關係要能以程式化方式辨識；<li> 若不在 <ul>、<ol> 或 <menu> 之內，螢幕閱讀器可能無法朗讀項目數量與位置。' },
+    en: { title: 'List item is not inside a list', description: 'An <li> has a parent that is not <ul>, <ol>, or <menu>, so assistive technology may miss its position in the list.', fix: 'Wrap the <li> elements in a <ul> or <ol>, or give the container role="list".', standard: "WCAG 1.3.1 requires a list's structural relationships to be programmatically determinable; without a list container, a screen reader may not announce the item count or position." },
+  },
   'button-name-missing': {
     zh: { title: 'Button 可能沒有 accessible name', description: '沒有可見文字或 accessible label 的 button 會讓使用者難以理解或用名稱操作。', fix: '加入可見文字、aria-label 或 aria-labelledby。', standard: 'WCAG 4.1.2 要求每個可互動元件都要有可程式化辨識的名稱；按鈕若只靠圖示或空白內容，使用者將無法得知其功能。' },
     en: { title: 'Button may not have an accessible name', description: 'A button with no visible text or accessible label is hard to understand or activate by name.', fix: 'Add visible text, aria-label, or aria-labelledby.', standard: 'WCAG 4.1.2 requires every interactive component to expose a programmatically determinable name; a button relying only on an icon or empty content leaves users unable to tell what it does.' },
+  },
+  'button-name-missing-review': {
+    zh: { title: 'Button 有文字或 tooltip，但靜態掃描無法確認它的 accessible name', description: '靜態掃描在這個 Button 裡找到內容，但無法確認它能成為可用的名稱：文字位於 <article>、<figure> 之類的容器內或畫在 SVG 裡、寫在 title 屬性、只有圖示字型的字元，或只在某些時候出現（例如滑鼠移入時、特定寬度、某個 CSS 條件成立時，或寫在元件的屬性裡）。瀏覽器仍可能從中算出名稱，請用瀏覽器或螢幕閱讀器確認。', fix: '若朗讀時沒有可用的名稱，將文字移出該容器，或加入 aria-label 或 aria-labelledby。', standard: 'WCAG 4.1.2 要求每個可互動元件都要有可程式化辨識的名稱；命名規範對部分內容是否計入名稱有不同解讀，圖示字元則沒有可朗讀的意義，因此需人工確認。' },
+    en: { title: 'Button has text or a tooltip, but the static scan could not confirm its accessible name', description: 'The static scan found something in this button but could not confirm that it gives a usable name: text inside a container such as <article> or <figure> or drawn in an SVG, a title attribute, only an icon-font character, or text that shows only at times (on hover, at some widths, under a CSS condition, or in a component property). A browser may still compute a name from it. Check in a browser or with a screen reader.', fix: 'If the button is announced without a usable name, move the text out of the container or add aria-label or aria-labelledby.', standard: 'WCAG 4.1.2 requires every interactive component to expose a programmatically determinable name; the naming specification can be read either way for some of this content, and an icon character says nothing, so a person needs to check.' },
+  },
+  'link-name-missing-review': {
+    zh: { title: 'Link 有文字或 tooltip，但靜態掃描無法確認它的 accessible name', description: '靜態掃描在這個 Link 裡找到內容，但無法確認它能成為可用的名稱：文字位於 <article>、<figure> 之類的容器內或畫在 SVG 裡、寫在 title 屬性、只有圖示字型的字元，或只在某些時候出現（例如滑鼠移入時、特定寬度、某個 CSS 條件成立時，或寫在元件的屬性裡）。瀏覽器仍可能從中算出名稱，請用瀏覽器或螢幕閱讀器確認。', fix: '若朗讀時沒有可用的名稱，將文字移出該容器，或加入 aria-label 或 aria-labelledby。', standard: 'WCAG 4.1.2 要求每個可互動元件都要有可程式化辨識的名稱；命名規範對部分內容是否計入名稱有不同解讀，圖示字元則沒有可朗讀的意義，因此需人工確認。' },
+    en: { title: 'Link has text or a tooltip, but the static scan could not confirm its accessible name', description: 'The static scan found something in this link but could not confirm that it gives a usable name: text inside a container such as <article> or <figure> or drawn in an SVG, a title attribute, only an icon-font character, or text that shows only at times (on hover, at some widths, under a CSS condition, or in a component property). A browser may still compute a name from it. Check in a browser or with a screen reader.', fix: 'If the link is announced without a usable name, move the text out of the container or add aria-label or aria-labelledby.', standard: 'WCAG 4.1.2 requires every interactive component to expose a programmatically determinable name; the naming specification can be read either way for some of this content, and an icon character says nothing, so a person needs to check.' },
+  },
+  'input-label-missing-review': {
+    zh: { title: '輸入欄位的 label 可能沒有可用的文字', description: '這個欄位的 label 只有圖示字型的字元，或文字只在某些時候出現，例如滑鼠移入時。請用螢幕閱讀器確認。', fix: '加入一直存在的 label 文字（需要時可只對視覺隱藏），或加入 aria-label。', standard: 'WCAG 3.3.2 要求需要輸入的欄位提供標籤或說明；圖示字元或不一定存在的文字，無法讓聽的人知道要填什麼。' },
+    en: { title: 'Input label may hold no usable text', description: 'The label of this input holds only an icon-font character, or text that shows only at times, for example on hover. Check with a screen reader.', fix: 'Add label text that is always there, visually hidden if needed, or an aria-label.', standard: 'WCAG 3.3.2 requires labels or instructions where input is needed; an icon character, or text that is not always there, does not tell a listener what to enter.' },
   },
   'link-name-missing': {
     zh: { title: 'Link 可能沒有 accessible name', description: 'Link 沒有可見文字、ARIA label、title、圖片 alt 或 SVG title 時，screen reader 可能只朗讀為一般 link。', fix: '加入可見 link text、aria-label/aria-labelledby/title、包裹圖片的 alt text，或 <svg><title>。', standard: 'WCAG 4.1.2 要求每個可互動元件都要有可程式化辨識的名稱、角色與狀態；連結必須有可辨識的名稱才能被輔助科技正確朗讀與操作，名稱可以是可見文字、aria-label/aria-labelledby、title，或包裹圖片的 alt 文字。' },
@@ -444,8 +492,8 @@ const FINDING_I18N = {
     en: { title: 'Viewport meta tag is missing', description: 'Without a viewport meta tag, mobile layout and zoom behavior can become unusable.', fix: 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.', standard: 'WCAG 1.4.10 requires content to reflow correctly at 320px width without two-axis scrolling; without a viewport meta tag, mobile browsers typically zoom the whole page out instead of reflowing it.' },
   },
   'viewport-zoom-disabled': {
-    zh: { title: 'Viewport meta 禁用 zoom', description: 'Viewport meta 阻止使用者放大文字。', fix: '移除 user-scalable=no 與低於 5 的 maximum-scale。', standard: 'WCAG 1.4.4 要求文字在不損失內容或功能的情況下可放大至 200%；viewport meta 若設定 user-scalable=no 或過低的 maximum-scale，會直接剝奪使用者縮放頁面的能力。' },
-    en: { title: 'Viewport meta disables zoom', description: 'The viewport meta tag prevents zoom, so users cannot enlarge text.', fix: 'Remove user-scalable=no and any maximum-scale below 5; use content="width=device-width, initial-scale=1".', standard: "WCAG 1.4.4 requires text to be resizable up to 200% without loss of content or function; a viewport meta with user-scalable=no or a very low maximum-scale directly removes the user's ability to zoom." },
+    zh: { title: 'Viewport meta 禁用 zoom', description: 'Viewport meta 阻止使用者放大文字。', fix: '移除 user-scalable=no 與低於 2 的 maximum-scale。', standard: 'WCAG 1.4.4 要求文字在不損失內容或功能的情況下可放大至 200%；viewport meta 若設定 user-scalable=no 或過低的 maximum-scale，會直接剝奪使用者縮放頁面的能力。' },
+    en: { title: 'Viewport meta disables zoom', description: 'The viewport meta tag prevents zoom, so users cannot enlarge text.', fix: 'Remove user-scalable=no and any maximum-scale below 2; use content="width=device-width, initial-scale=1".', standard: "WCAG 1.4.4 requires text to be resizable up to 200% without loss of content or function; a viewport meta with user-scalable=no or a very low maximum-scale directly removes the user's ability to zoom." },
   },
   'meta-description-missing': {
     zh: { title: 'Meta description 缺失', description: '靜態 HTML 中沒有找到 meta description。', fix: '加入簡短且頁面專屬的 meta description。', standard: '這不是 WCAG 準則，而是 AEO 結構慣例：meta description 提供簡短摘要，供搜尋結果與 AI 引擎摘要頁面時使用；缺少時，摘要文字通常由引擎自行從內文擷取，品質難以掌控。' },
@@ -486,6 +534,10 @@ const FINDING_I18N = {
     zh: { title: '有 motion 但缺少 reduced-motion handling', description: '偵測到 animation 或 transition，但沒有 prefers-reduced-motion handling。', fix: '加入 @media (prefers-reduced-motion: reduce)，停用或縮短非必要 motion。', standard: 'WCAG 2.3.3（AAA，本檢查作為最佳實務建議，非 A/AA 基準要求）要求非必要的互動動畫要能被使用者關閉；沒有 prefers-reduced-motion 處理，前庭功能障礙或偏頭痛使用者無法停用可能引發不適的動態效果。' },
     en: { title: 'Motion exists without reduced-motion handling', description: 'Animation or transitions were detected, but no prefers-reduced-motion handling was found in this file.', fix: 'Add @media (prefers-reduced-motion: reduce) to disable or shorten non-essential motion.', standard: 'WCAG 2.3.3 (AAA — flagged here as best practice, not an A/AA baseline requirement) requires that non-essential interaction-triggered animation can be turned off; without prefers-reduced-motion handling, users with vestibular disorders or migraines have no way to disable motion that can cause real discomfort.' },
   },
+  'motion-reduced-motion-handled': {
+    zh: { title: '有動畫，也有減少動畫的設定', description: '找到動畫，也找到 prefers-reduced-motion 的設定。靜態檢查無法確認設定是否涵蓋所有動畫。', fix: '目前不需要修改。請開啟系統的「減少動態效果」，確認動畫會停止或縮短。', standard: 'WCAG 2.3.3（AAA）要求使用者能關閉由互動觸發的非必要動畫。' },
+    en: { title: 'Motion with reduced-motion handling present', description: 'Motion and prefers-reduced-motion handling were both found. A static scan cannot confirm that the handling covers every animation.', fix: 'No change needed now. Turn on the reduced-motion setting in the operating system and confirm that the motion stops or shortens.', standard: 'WCAG 2.3.3 (AAA) requires that non-essential motion triggered by interaction can be turned off.' },
+  },
   'large-fixed-width': {
     zh: { title: '偵測到大型固定寬度', description: '大型固定寬度可能在窄 viewport overflow。', fix: '使用 max-width、min()、clamp() 或 container-relative sizing。', standard: 'WCAG 1.4.10 要求內容在 320px 寬度下能正確回流；任何未受限的大型固定寬度元素，都可能在窄視窗造成水平捲動。' },
     en: { title: 'Large fixed width detected', description: 'Large fixed widths may overflow narrow viewports.', fix: 'Use max-width, min(), clamp(), or container-relative sizing.', standard: 'WCAG 1.4.10 requires content to reflow correctly at 320px width; any unconstrained large fixed-width element can force horizontal scroll on a narrow viewport.' },
@@ -513,6 +565,10 @@ const FINDING_I18N = {
   'static-contrast-evidence': {
     zh: { title: '靜態可解析對比配對彙總', description: '本次掃描中，所有能從靜態原始碼確定解析出的字色／底色配對總數，及其中低於 4.5:1 的數量。', fix: '檢視個別的低於門檻發現項，並用瀏覽器或 tier-2 工具做完整的對比稽核。', standard: 'WCAG 1.4.3 的對比要求需要瀏覽器算出的最終樣式才能完整驗證；本項目是靜態掃描能確定解析的配對彙總（inline／同檔案 style 區塊，不含外部 CSS 或 cascade 推測），作為佐證證據，從不計入分數。' },
     en: { title: 'Static-contrast-resolvable pairs, summarized', description: 'The total count of foreground/background pairs this scan could resolve with certainty from static source, and how many of those are below 4.5:1.', fix: 'Review the individual sub-threshold findings, and run a real-browser or tier-2 contrast audit for full coverage.', standard: 'WCAG 1.4.3 contrast ultimately needs browser-computed styles to verify fully; this is a summary of pairs the static scan could resolve with certainty (inline / same-file style blocks only, no external CSS or cascade guessing) — evidence only, never scored.' },
+  },
+  'styles-not-read': {
+    zh: { title: '樣式表沒有讀完', description: '掃描器在讀完這個檔案的 CSS 或把它對應到頁面元素之前就到達上限。被它隱藏、顯示或命名的元素無法分辨，所以這個檔案可能有問題沒列出，列出的也都尚未確認。', fix: '用瀏覽器檢查這個檔案，或縮小樣式表、減少頁面元素後重新掃描。', standard: '掃描器只在讀完整份樣式表時才判斷元素是否隱藏或有名稱；讀不完就不下結論。' },
+    en: { title: 'Stylesheet not read in full', description: 'The scanner reached its limit on this file before it finished reading the CSS or matching it to the page. Elements it hides, shows or names could not be told apart, so some problems here may be missing and none is confirmed.', fix: 'Check this file in a browser, or scan the page with a smaller stylesheet or less markup.', standard: 'The scanner decides whether an element is hidden or named only when it has read the whole stylesheet; when it has not, it draws no conclusion.' },
   },
   'contrast-not-verified': {
     zh: { title: '文字對比尚未取得瀏覽器測試結果', description: '目前還不知道文字與背景是否容易辨識。這份報告沒有網頁實際顯示顏色的量測結果，不能據此判定對比不合格。', fix: '請 agent 開啟受測頁面，執行對比檢查，再更新報告。先取得結果，不需要現在就修改顏色；工具無法判定的部分再交由人工確認。', standard: 'WCAG 1.4.3 的對比比例需要瀏覽器計算後的樣式才能完整驗證；純靜態掃描無法看到真實渲染後的顏色，因此明確標記為未驗證，而非默默略過或誤報通過。' },
@@ -690,11 +746,19 @@ function catDesc(cat) {
   return zh && en ? bi(zh, en) : '';
 }
 
+// A finding held back to a review because the file's stylesheet was not read: the reason follows its text.
+const UNREAD_STYLES_NOTE = {
+  zh: ' 掃描器沒有讀完這個檔案的樣式表，所以無法確認這個元素是否被隱藏或已由 CSS 命名。請用瀏覽器確認。',
+  en: ' The scanner did not finish reading this file\'s stylesheet, so it could not confirm whether this element is hidden or named by CSS. Check in a browser.',
+};
+
 function findingText(f, field) {
-  const keyed = f?.key ? FINDING_I18N[f.key] : null;
+  const keyed = f?.key ? FINDING_I18N[textKey(f)] : null;
   if (!keyed) return escapeHtml(f?.[field] || '');
-  const zh = keyed.zh?.[field] || f?.[field] || '';
-  const en = keyed.en?.[field] || f?.[field] || '';
+  const why = field === 'description' && f?.unread_styles ? UNREAD_STYLES_NOTE : { zh: '', en: '' };
+  const unsure = (f?.unread_styles && UNREAD_NAME_TEXT[f.key]) || {};
+  const zh = (unsure.zh?.[field] || keyed.zh?.[field] || f?.[field] || '') + why.zh;
+  const en = (unsure.en?.[field] || keyed.en?.[field] || f?.[field] || '') + why.en;
   return bi(escapeHtml(zh), escapeHtml(en));
 }
 
@@ -703,8 +767,18 @@ function findingText(f, field) {
  * (e.g. "N critical findings: {title}, {title}"), where findingText()'s
  * bundled bilingual span pair can't be spliced mid-sentence. */
 function findingLangText(f, field, lang) {
-  const keyed = f?.key ? FINDING_I18N[f.key] : null;
-  return keyed?.[lang]?.[field] || f?.[field] || '';
+  const keyed = f?.key ? FINDING_I18N[textKey(f)] : null;
+  const unsure = f?.unread_styles && UNREAD_NAME_TEXT[f.key]?.[lang]?.[field];
+  return (unsure || keyed?.[lang]?.[field] || f?.[field] || '') + (field === 'description' && f?.unread_styles ? UNREAD_STYLES_NOTE[lang] : '');
+}
+
+/** What a visitor runs into; falls back to the finding's own title for rules without plain text. */
+function plainText(g, lang) {
+  return plainImpact(g.sample, lang) || findingLangText(g.sample, 'title', lang);
+}
+
+function plainHTML(g) {
+  return bi(escapeHtml(plainText(g, 'zh')), escapeHtml(plainText(g, 'en')));
 }
 
 function localizedText(value) {
@@ -894,7 +968,7 @@ function axeViolationToFinding(rule, index) {
 }
 
 function buildReportFindings(audit) {
-  const baseFindings = asArray(audit.findings);
+  const baseFindings = asArray(audit.findings).filter(f => f && typeof f === 'object');
   const axe = getAxeResults(audit);
   if (!axe?.violations?.length) return baseFindings;
   const axeFindings = axe.violations.map(axeViolationToFinding);
@@ -1044,10 +1118,17 @@ function slugify(key) {
 function buildFindingGroups(findings) {
   const groups = new Map();
   for (const f of findings) {
-    const key = f.key || f.axe_rule_id || f.id || f.title || 'finding';
+    const rule = f.key || f.axe_rule_id || f.id || f.title || 'finding';
+    // A failure and an unverified finding of one rule need different handling, so they never share a group.
+    // Nor does a finding from a file whose stylesheet was not read: its text says less.
+    const key = [rule, textKey(f), findingKind(f), f.unread_styles ? 'unread' : ''].join('|');
     if (!groups.has(key)) {
+      const slug = `fg-${slugify(rule)}`;
+      const taken = [...groups.values()].filter(g => g.anchor === slug || g.anchor.startsWith(`${slug}--`)).length;
       groups.set(key, {
-        key,
+        key: rule,
+        anchor: taken ? `${slug}--${taken + 1}` : slug,
+        instances: [],
         category: f.category,
         severity: f.severity,
         wcag: f.wcag,
@@ -1063,10 +1144,14 @@ function buildFindingGroups(findings) {
     const g = groups.get(key);
     if (f.instances?.length) {
       g.count += f.instances.length;
-      for (const inst of f.instances) if (inst?.selector) g.locations.push(inst.selector);
+      for (const inst of f.instances) {
+        if (inst?.selector) g.locations.push(inst.selector);
+        g.instances.push({ location: inst?.selector, code: inst?.html, description: inst?.reason });
+      }
     } else {
       g.count += 1;
       if (f.location) g.locations.push(f.location);
+      g.instances.push({ location: f.location, code: f.code_before, title: f.title, description: f.description });
     }
     if (!g.sample.code_before && f.code_before) g.sample = f;
     // hakuso medium-d (2026-08-29): a group can merge instances whose underlying code
@@ -1161,7 +1246,7 @@ function buildCategoryCardHTML(cat, prevCat, groupsByCat, tier2Evidence) {
   const scored = cat.state === 'scored';
   const auditable = cat.pass + cat.fail;
   const cardClass = scored ? 'catcard' : 'catcard nmc';
-  const linkHref = groups.length ? `#fg-${slugify(groups[0].key)}` : '#layer-findings';
+  const linkHref = groups.length ? `#${groups[0].anchor}` : '#layer-findings';
   const isLink = scored || groups.length > 0;
 
   // A+ presentation contract (user ruling 2026-08-08): a thin-evidence category still
@@ -1311,7 +1396,7 @@ function verdictLineHTML(g) {
 // rather than hand-authoring bespoke copy per detector. tier2-audit.mjs and most
 // FINDING_I18N entries already write exactly this kind of caveat.
 function blindSpotHTML(g) {
-  const hasContent = Boolean(g.sample.description) || Boolean(FINDING_I18N[g.key]?.zh?.description);
+  const hasContent = Boolean(g.sample.description) || Boolean(FINDING_I18N[textKey(g.sample)]?.zh?.description);
   if (!hasContent) return '';
   return `<p class="standard-line blindspot-line">${findingText(g.sample, 'description')}</p>`;
 }
@@ -1324,7 +1409,7 @@ function buildLocationListHTML(locations) {
   const more = locs.length > MAX_LOC
     ? `<span>${bi(`及另外 ${locs.length - MAX_LOC} 處`, `and ${locs.length - MAX_LOC} more`)}</span>`
     : '';
-  return `<div class="loclist" role="region" aria-label="file locations / 檔案位置清單" tabindex="0">${shown}${more}</div>`;
+  return `<div class="loclist">${shown}${more}</div>`;
 }
 
 // Item 2 (tier-2 report visibility): the actual measured value behind a tier-2
@@ -1392,21 +1477,22 @@ function fgCountHTML(g) {
 // single-variant group renders exactly as before; a multi-variant group (different
 // underlying code triggered the same key) labels each snippet with its own location so
 // a reader can tell the fix text may not apply identically to every one.
-function diffBlocksHTML(g) {
-  if (!g.codeVariants.length) return '';
-  if (g.codeVariants.length === 1) {
-    return `<div class="diff" aria-label="code snippet / 程式碼片段"><pre class="before"><span class="tag">&minus;</span>${capSnippet(g.codeVariants[0].code)}</pre></div>`;
-  }
-  return g.codeVariants.map(v => `
-    <div class="diff" aria-label="code snippet / 程式碼片段">
-      ${v.location ? `<p class="rule-id">${escapeHtml(v.location)}</p>` : ''}
-      <pre class="before"><span class="tag">&minus;</span>${capSnippet(v.code)}</pre>
+const VISIBLE_CODE = 3;
+
+function diffBlocksHTML(variants, showLocation) {
+  return variants.map(v => `
+    <div class="diff">
+      ${showLocation && v.location ? `<p class="rule-id">${escapeHtml(v.location)}</p>` : ''}
+      <pre class="before">${capSnippet(v.code)}</pre>
     </div>`).join('');
 }
 
 function buildFindingGroupHTML(g) {
-  const anchor = `fg-${slugify(g.key)}`;
-  const diffHtml = diffBlocksHTML(g);
+  const anchor = g.anchor;
+  const needsBrowser = isMissingBrowserEvidence(g);
+  const shownCode = needsBrowser ? [] : g.codeVariants.slice(0, VISIBLE_CODE);
+  const foldedCode = g.codeVariants.slice(shownCode.length);
+  const manyCode = g.codeVariants.length > 1;
   return renderFinding({
     id: anchor,
     category: escapeHtml(g.category || 'other'),
@@ -1415,15 +1501,14 @@ function buildFindingGroupHTML(g) {
     statusHTML: severityChipHTML(g),
     verdictHTML: verdictLineHTML(g),
     impactHTML: blindSpotHTML(g),
-    nextHTML: `<p class="fix-line"><strong>${bi('下一步', 'Next step')}:</strong> ${g.fix ? findingText(g.sample, 'fix') : bi('本次未提供具體修復方式；請先查核證據，再決定處理方法。', 'No specific fix was provided. Review the evidence before deciding how to proceed.')}</p>`,
+    nextHTML: `${needsBrowser ? '' : `${buildLocationListHTML(g.locations)}${diffBlocksHTML(shownCode, manyCode)}`}${shownCode.length && foldedCode.length ? `<p class="standard-line">${bi(`另外 ${foldedCode.length} 段程式碼在下方的技術詳情裡。`, `${foldedCode.length} more code samples are in the technical details below.`)}</p>` : ''}<p class="fix-line"><strong>${bi('下一步', 'Next step')}:</strong> ${g.fix ? findingText(g.sample, 'fix') : bi('本次未提供具體修復方式；請先查核證據，再決定處理方法。', 'No specific fix was provided. Review the evidence before deciding how to proceed.')}</p>`,
     evidenceHTML: `
         ${g.wcag ? `<p class="standard-line wcag">${escapeHtml(g.wcag)}</p>` : ''}
         ${isMissingBrowserEvidence(g) ? `<p>${bi('執行 Beacon 的 tier2-audit.mjs 或 axe-core，並用 --merge-findings 合併結果；需要可開啟的受測頁面與瀏覽器環境。', 'Run Beacon tier2-audit.mjs or axe-core and merge results with --merge-findings. An accessible audit URL and a browser environment are required.')}</p>` : ''}
-        <p class="who-line"><span class="who-badge">${t('finding_affected')}:</span> ${escapeHtml(g.affected_users || 'N/A')}</p>
-        ${isMissingBrowserEvidence(g) ? '' : `<p>${precisionHTML(g.key)}</p>`}
-        ${diffHtml}
-        ${buildLocationListHTML(g.locations)}
-        ${FINDING_I18N[g.key]?.zh?.standard ? `<p class="standard-line"><strong>${t('finding_standard')}:</strong> ${findingText(g.sample, 'standard')}</p>` : ''}
+        <p class="who-line"><span class="who-badge">${t('finding_affected')}:</span> ${plainImpact(g.sample, 'zh') ? bi(escapeHtml(plainImpact(g.sample, 'zh')), escapeHtml(g.affected_users || plainImpact(g.sample, 'en'))) : escapeHtml(g.affected_users || 'N/A')}</p>
+        ${isMissingBrowserEvidence(g) ? '' : `<p>${precisionHTML(isMeasuredVariant(g.sample) ? g.key : null)}</p>`}
+        ${diffBlocksHTML(foldedCode, manyCode)}${needsBrowser ? buildLocationListHTML(g.locations) : ''}
+        ${FINDING_I18N[textKey(g.sample)]?.zh?.standard ? `<p class="standard-line"><strong>${t('finding_standard')}:</strong> ${findingText(g.sample, 'standard')}</p>` : ''}
         ${tier2MeasuredHTML(g)}
         ${buildLearnMoreHTML(g.sample)}`,
   });
@@ -1445,7 +1530,7 @@ function buildFindingsSectionHTML(audit, groups) {
       : c.state === 'not-machine-checkable' || c.review > 0
         ? bi('沒有逐項發現可列出；此分類仍需取得人工或瀏覽器測試證據。', 'No itemized findings; this category still needs human or browser evidence.')
         : bi('本次沒有逐項發現可列出。請對照證據範圍，不代表整個分類已通過。', 'No itemized findings in this scan. Check the evidence scope; this is not a category-wide pass.');
-    return renderCategory({ id: `review-${slugify(c.id)}`, nameHTML: catName(c), statusHTML: items.length ? counts : empty, contentHTML: items.map(buildFindingGroupHTML).join(''), backHTML: bi('回到此分類', 'Back to this category') });
+    return renderCategory({ id: `review-${slugify(c.id)}`, nameHTML: catName(c), statusHTML: items.length ? counts : empty, contentHTML: items.map(buildFindingGroupHTML).join(''), backHTML: items.length > 2 ? bi('回到此分類', 'Back to this category') : '' });
   }).join('');
   return `
     <section id="layer-findings" data-report-step aria-labelledby="h-findings">
@@ -1470,9 +1555,9 @@ function buildFixcardHTML(g, rank) {
   return `
     <div class="fixcard">
       <span class="rank">${rank}</span>
-      <h3><a href="#fg-${slugify(g.key)}">${findingText(g.sample, 'title')}</a>${isMissingBrowserEvidence(g) ? '' : `<span style="font-variant-numeric:tabular-nums;font-weight:700">${bi(`（&times;${g.count}）`, ` (&times;${g.count})`)}</span>`}</h3>
-      <p class="who">${escapeHtml(g.affected_users || '')}</p>
-      <div class="foot">${severityChipHTML(g)}${g.wcag ? `<span class="chip wcag">${escapeHtml(g.wcag)}</span>` : ''}</div>
+      <h3>${plainHTML(g)}</h3>
+      <p class="who"><a href="#${g.anchor}">${findingText(g.sample, 'title')}</a>${isMissingBrowserEvidence(g) ? '' : bi(`，共 ${g.count} 處`, `, ${g.count} place${g.count === 1 ? '' : 's'}`)}</p>
+      <div class="foot">${severityChipHTML(g)}</div>
     </div>`;
 }
 
@@ -1633,8 +1718,96 @@ function buildFixNextHTML(groups, audit, findings) {
     <div class="fixlist">${topReview.map((g, i) => buildFixcardHTML(g, i + 1)).join('')}</div>`
     : '';
 
-  const adviceBlock = adviceGroups.length ? `<h3>${bi('改善建議（可選）', 'Improvement suggestions (optional)')}</h3><ul>${adviceGroups.map(g => `<li><a href="#fg-${slugify(g.key)}">${findingText(g.sample, 'title')}</a></li>`).join('')}</ul>` : '';
+  const adviceBlock = adviceGroups.length ? `<h3>${bi('改善建議（可選）', 'Improvement suggestions (optional)')}</h3><ul>${adviceGroups.map(g => `<li>${plainHTML(g)} <a href="#${g.anchor}">${findingText(g.sample, 'title')}</a></li>`).join('')}</ul>` : '';
   return `${confirmedBlock}${reviewBlock}${adviceBlock}<p><a href="#layer-findings">${bi('查看全部問題、建議與證據', 'See all findings, suggestions and evidence')}</a></p>`;
+}
+
+// Handoff: the owner passes work on, the engineer or their agent picks it up from the same data.
+function oneLine(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+}
+
+function engineerMessage(groups, audit, lang) {
+  const zh = lang === 'zh';
+  const { confirmed, needsHuman } = confirmedVsReviewCounts(reportFindings);
+  const hidden = notJudged(audit);
+  const unseen = !hidden ? '' : zh
+    ? `\n\n另有 ${hidden} 個平常藏起來的項目沒有檢查（例如選單或對話框裡的連結、按鈕和圖片），請在瀏覽器裡打開後再確認。`
+    : `\n\n${hidden} hidden item${hidden === 1 ? ' was' : 's were'} not checked, such as links, buttons and images in menus or dialogs. Please open them in a browser and check them.`;
+  const target = oneLine(audit.metadata?.url || audit.metadata?.scope) || (zh ? '這個網頁' : 'this page');
+  const top = groups.filter(g => findingKind(g.sample) === 'fail').slice(0, 3);
+  const items = top.map((g, i) => {
+    const more = g.locations.length > 3 ? (zh ? ` 等 ${g.locations.length} 處` : ` and ${g.locations.length - 3} more`) : '';
+    const where = g.locations.slice(0, 3).map(oneLine).join(zh ? '、' : ', ') + more;
+    return `${i + 1}. ${oneLine(plainText(g, lang))}\n   ${oneLine(findingLangText(g.sample, 'title', lang))}${where ? `\n   ${zh ? '位置：' : 'Where: '}${where}` : ''}`;
+  }).join('\n');
+  return zh
+    ? `Beacon 檢查了 ${target}（${audit.metadata?.date || ''}），列出 ${confirmed} 個問題，另有 ${needsHuman} 項需要有人確認。${top.length ? `\n\n請先處理：\n${items}` : ''}${unseen}\n\n程式也會看錯，修改前請先確認問題存在。修完後請用相同範圍重新檢查，並實際操作一次受影響的功能。完整位置和給 agent 的任務都在報告裡。`
+    : `Beacon checked ${target} (${audit.metadata?.date || ''}) and listed ${confirmed} problem${confirmed === 1 ? '' : 's'}, plus ${needsHuman} to confirm by hand.${top.length ? `\n\nPlease start with:\n${items}` : ''}${unseen}\n\nThe tool can be wrong, so confirm each problem before changing anything. Afterwards, run the same check on the same scope and try the affected feature yourself. The report has every location and a task for your agent.`;
+}
+
+function buildHandoffHTML(groups, audit, task) {
+  if (!task.items.length && !notJudged(audit)) return '';
+  const asks = ownerAsks(groups, findingKind);
+  return `
+    <div class="handoff" id="handoff">
+      <h2>${bi('交給別人處理', 'Hand this over')}</h2>
+      <p>${bi('不懂程式也沒關係，複製下面的訊息寄給工程師。使用 AI agent 的工程師，可以直接複製任務。', 'No coding needed: copy the message below and send it to your engineer. Engineers working with an AI agent can copy the task instead.')}</p>
+      ${asks.length ? `<div id="prepare"><h3>${bi('修之前，請先準備這些內容', 'Please prepare these before the repair')}</h3>
+      <p>${bi('熟悉網站內容的人最清楚這些答案。先整理好，工程師或 agent 就不用停下來問。', 'People who know the content can answer these best. Having them ready saves your engineer or agent from stopping to ask.')}</p>
+      <ul>${asks.map(a => `<li><a href="#${a.anchor}">${bi(`${escapeHtml(a.zh)}（${a.count} 處）`, `${escapeHtml(a.en)} (${a.count})`)}</a></li>`).join('')}</ul></div>` : ''}
+      <div class="handoff-actions">
+        <button type="button" data-copy="engineer-message">${bi('複製給工程師的訊息', 'Copy message for an engineer')}</button>
+        <button type="button" data-copy="agent-task">${bi('複製給 agent 的任務', 'Copy task for an agent')}</button>
+        <button type="button" data-print-summary>${bi('只列印摘要', 'Print the summary only')}</button>
+      </div>
+      <p id="copy-status" role="status"></p>
+      <details><summary>${bi('看給工程師的訊息', 'View the message for an engineer')}</summary><pre id="engineer-message">${bi(escapeHtml(engineerMessage(groups, audit, 'zh')), escapeHtml(engineerMessage(groups, audit, 'en')))}</pre></details>
+      <details><summary>${bi('看給 agent 的任務（英文 JSON）', 'View the task for an agent (JSON)')}</summary><pre id="agent-task" lang="en">${escapeHtml(JSON.stringify(task, null, 1))}</pre></details>
+    </div>`;
+}
+
+const DEFAULT_SCOPE = 'Static UI audit';
+
+function comparisonRowHTML({ was, now, changed, unconfirmed }) {
+  const zh = [unconfirmed ? '需要有人確認' : '', was === now ? '數量相同' : `${was} 變 ${now}`, changed ? `${was === now ? '但' : ''}有 ${changed} 處附近的程式碼和上次不同` : ''].filter(Boolean).join('，');
+  const en = [unconfirmed ? 'needs checking by a person' : '', was === now ? 'same count' : `${was} to ${now}`, changed ? `nearby code differs in ${changed} place${changed === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+  return bi(`（${zh}）`, `(${en})`);
+}
+
+function buildComparisonHTML(audit, previous) {
+  if (!previous) return '';
+  const diff = compareFindings(buildReportFindings(previous), reportFindings);
+  const now = audit.metadata || {};
+  const then = previous.metadata || {};
+  const moved = (...keys) => keys.some(k => JSON.stringify(now[k] || '') !== JSON.stringify(then[k] || ''));
+  const engine = m => escapeHtml(oneLine(String(m.engine_fingerprint || '?').split('+')[0]));
+  const parts = [
+    moved('engine_fingerprint') && [`工具版本（上次 ${engine(then)}，這次 ${engine(now)}）`, `tool version (last time ${engine(then)}, now ${engine(now)})`],
+    moved('scope', 'url') && ['檢查範圍', 'scope'],
+    (moved('audit_tier', 'audit_methods') || Boolean(getAxeResults(audit)) !== Boolean(getAxeResults(previous))) && ['檢查方式', 'method'],
+  ].filter(Boolean);
+  const differs = parts.length > 0;
+  const hidden = notJudged(audit);
+  const hiddenBefore = previous.summary?.skipped_hidden_by_css == null ? null : notJudged(previous);
+  const hiddenLine = !hidden && !hiddenBefore ? '' : bi(
+    `這次有 <b>${hidden}</b> 個藏起來的項目沒有檢查，${hiddenBefore == null ? '上次沒有記錄這個數量' : `上次是 <b>${hiddenBefore}</b> 個`}。${hidden > (hiddenBefore ?? 0) ? '有些問題可能只是被藏起來，不是修好了。' : ''}`,
+    `Hidden items not checked this time: <b>${hidden}</b>. ${hiddenBefore == null ? 'The last check did not record this number.' : `Last time: <b>${hiddenBefore}</b>.`}${hidden > (hiddenBefore ?? 0) ? ' Some problems may only be hidden, not repaired.' : ''}`);
+  const unknown = !now.url && (!now.scope || now.scope === DEFAULT_SCOPE);
+  const warning = differs
+    ? bi(`兩次檢查有不同的地方：${parts.map(p => p[0]).join('、')}。數字不能直接比較。`, `These changed between the two checks: ${parts.map(p => p[1]).join(', ')}. The numbers cannot be compared directly.`)
+    : unknown ? bi('報告裡沒有記錄網址或範圍，無法確定兩次檢查的是同一批網頁。', 'No address or scope was recorded, so it is not certain that both checks covered the same pages.') : '';
+  return `
+    <section class="comparison" id="comparison" aria-labelledby="h-comparison">
+      <h2 id="h-comparison">${bi('和上次比較', 'Compared with last time')}</h2>
+      ${warning ? `<p><strong>${warning}</strong></p>` : ''}
+      <p>${bi(`比上次少了 <b>${diff.fewer}</b> 項，多了 <b>${diff.more}</b> 項，其餘 <b>${diff.same}</b> 項。這是每條規則的數量，不是逐一追蹤位置。`, `Fewer than last time: <b>${diff.fewer}</b>. More: <b>${diff.more}</b>. The rest: <b>${diff.same}</b>. These are counts per rule; individual places are not tracked.`)}</p>
+      ${diff.rows.length ? `<ul>${diff.rows.map(row => `<li>${plainHTML(row)} ${comparisonRowHTML(row)}</li>`).join('')}</ul>` : ''}
+      ${hiddenLine ? `<p>${hiddenLine}</p>` : ''}
+      ${diff.unnamed ? `<p>${bi(`兩次合計有 ${diff.unnamed} 項沒有規則代號，沒有列入比較。`, `${diff.unnamed} findings across both checks have no rule name and were left out.`)}</p>` : ''}
+      <p>${bi('數量減少不代表已經修好，請實際操作一次受影響的功能。', 'A lower count does not mean repaired. Try the affected feature yourself.')}</p>
+    </section>`;
 }
 
 function retestGuidanceHTML() {
@@ -1699,10 +1872,18 @@ function buildHeroHTML(audit, previous, groups) {
         <h1 class="layer-h" id="h-decision">${bi('本次檢查結果', 'Results of this check')}</h1>
         ${audit.summary.life_safety_flag ? buildLifeSafetyBanner() : ''}
         ${headlineSentenceHTML(confirmed, needsHuman)}
-        ${suggestionsHTML(reportFindings)}
-        ${largestPassCategoryHTML(audit)}
+        ${confirmed ? `<p class="coverage">${caveatHTML()}</p>` : ''}
+        ${skippedByCssHTML(audit)}
+        ${buildComparisonHTML(audit, previous)}
+        <div class="fixnext" aria-labelledby="h-fix">
+          <h2 id="h-fix">${bi('接下來怎麼做', 'What to do next')}</h2>
+          ${buildFixNextHTML(groups, audit, reportFindings)}
+        </div>
+        ${buildHandoffHTML(groups, audit, agentTask)}
 
         <details class="score-details"><summary>${bi('查看機測分數與計算方式', 'Machine score and calculation')}</summary>
+        ${suggestionsHTML(reportFindings)}
+        ${largestPassCategoryHTML(audit)}
         <div class="verdict">
           <div class="overall">
             <div class="metric-pair" role="group" aria-label="機測分數與機器證據 / Machine-checked score and machine evidence">
@@ -1738,19 +1919,28 @@ function buildHeroHTML(audit, previous, groups) {
 
         </details>
         <p><a href="#layer-methodology">${bi('查看檢查範圍與限制', 'Check scope and limitations')}</a></p>
-        <div class="fixnext" aria-labelledby="h-fix">
-          <h2 id="h-fix">${bi('接下來怎麼做', 'What to do next')}</h2>
-          ${buildFixNextHTML(groups, audit, reportFindings)}
-        </div>
-
         ${decisionTestingChecklistHTML(audit)}
       </div>
     </section>`;
 }
 
+// Not a finding: hidden content was not judged, so a clean report must say how much there was.
+function skippedByCssHTML(audit) {
+  const count = notJudged(audit);
+  if (!count) return '';
+  return `<p class="coverage">${bi(
+    `另外，有 <b>${count}</b> 個平常藏起來的項目沒有檢查，例如選單或對話框裡的連結、按鈕和圖片。需要有人在瀏覽器裡打開這些內容再確認。`,
+    `<b>${count}</b> hidden item${count === 1 ? ' was' : 's were'} not checked, such as links, buttons and images in menus or dialogs. Someone needs to open them in a browser and check them.`
+  )}</p>`;
+}
+
 // ============================================================================
 // Supplementary executive summary; expanded for printing.
 // ============================================================================
+
+function caveatHTML() {
+  return bi('這是程式判定的結果，程式也會看錯，修改前請工程師先確認。', 'These are automated results and can be wrong. Ask an engineer to confirm each one before changing anything.');
+}
 
 function buildExecSummaryHTML(audit, groups) {
   const scopeRaw = audit.metadata?.url || audit.metadata?.scope || '';
@@ -1775,7 +1965,7 @@ function buildExecSummaryHTML(audit, groups) {
   const confirmedGroups = groups.filter(g => findingKind(g.sample) === 'fail');
   const reviewGroups = groups.filter(g => findingKind(g.sample) === 'review');
   const adviceGroups = groups.filter(g => findingKind(g.sample) === 'advice');
-  const prioListHTML = (list) => `<ol class="prio">${list.map(g => `<li>${findingText(g.sample, 'title')}${g.wcag ? ` (${escapeHtml(g.wcag)})` : ''}</li>`).join('')}</ol>`;
+  const prioListHTML = (list) => `<ol class="prio">${list.map(g => `<li>${plainHTML(g)}<br><small>${findingText(g.sample, 'title')}${g.wcag ? ` (${escapeHtml(g.wcag)})` : ''}</small></li>`).join('')}</ol>`;
   const prioSectionsHTML = `
     ${confirmedGroups.length ? `<h3>${bi('確認可修', 'Confirmed to fix')}</h3>${prioListHTML(confirmedGroups)}` : ''}
     ${reviewGroups.length ? `<h3>${bi('需判斷／需驗證', 'Needs judgment or verification')}</h3>${prioListHTML(reviewGroups)}` : ''}
@@ -1798,10 +1988,12 @@ function buildExecSummaryHTML(audit, groups) {
         <div class="exec">
           <div class="exec-head">
             <h3>${escapeHtml(audit.metadata?.scope || scopeLabel || 'Accessibility Audit')} ${bi('無障礙檢測 · 執行摘要', '&middot; Executive Summary')}</h3>
-            <p>${scopeLabel ? `${scopeLabel} &middot; ` : ''}${escapeHtml(audit.metadata?.date || '')} &middot; ${escapeHtml(audit.metadata?.standard || '')} &middot; ${escapeHtml(audit.metadata?.audit_tier || '')}</p>
+            <p>${scopeLabel ? `${scopeLabel} &middot; ` : ''}${escapeHtml(audit.metadata?.date || '')} &middot; ${escapeHtml(audit.metadata?.standard || '')} &middot; ${tierHTML(audit.metadata?.audit_tier || '')}</p>
           </div>
           <div class="exec-body">
             <p class="exec-lead"><span class="lang-zh" lang="zh-Hant">${execLeadZh}</span><span class="lang-en" lang="en">${execLeadEn}</span></p>
+            ${confirmed ? `<p>${caveatHTML()}</p>` : ''}
+            ${skippedByCssHTML(audit)}
 
             ${prioSectionsHTML}
             ${suggestionsHTML(reportFindings)}
@@ -2592,6 +2784,17 @@ function buildPerformanceSectionHTML(audit) {
     </section>`;
 }
 
+// Plain Chinese for the tier names Beacon itself writes; anything else is shown as given.
+const TIER_ZH = {
+  'Tier 1 (static file scan only)': '只檢查網頁原始檔，沒有開啟瀏覽器',
+  'Tier 1 + Tier 2 (static scan + native browser measurement)': '檢查網頁原始檔，並在瀏覽器中實際測量顏色對比與按鈕大小',
+  'Tier 2 (native browser measurement: contrast + touch targets)': '在瀏覽器中實際測量顏色對比與按鈕大小',
+};
+
+function tierHTML(tier) {
+  return TIER_ZH[tier] ? bi(escapeHtml(TIER_ZH[tier]), escapeHtml(tier)) : escapeHtml(tier);
+}
+
 function buildMastheadHTML(audit) {
   const pageLine = /^https?:\/\//i.test(audit.metadata?.url || '')
     ? `<div><dt>${t('meta_url')}</dt><dd><a href="${escapeHtml(audit.metadata.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(audit.metadata.url)}</a></dd></div>`
@@ -2609,7 +2812,7 @@ function buildMastheadHTML(audit) {
           ${pageLine}
           <div><dt>${t('meta_date')}</dt><dd>${escapeHtml(audit.metadata?.date || 'N/A')}</dd></div>
           <div><dt>${t('meta_standard')}</dt><dd>${escapeHtml(audit.metadata?.standard || 'WCAG 2.2 AA')}</dd></div>
-          <div><dt>${bi('層級', 'Tier')}</dt><dd>${escapeHtml(audit.metadata?.audit_tier || 'Tier 1')}</dd></div>
+          <div><dt>${bi('層級', 'Tier')}</dt><dd>${tierHTML(audit.metadata?.audit_tier || 'Tier 1')}</dd></div>
         </dl>
       </div>
     </header>`;
@@ -2655,6 +2858,7 @@ function buildFooterHTML(audit) {
 
 const allGroups = buildFindingGroups(reportFindings);
 const groupsByCat = groupByCategory(allGroups);
+const agentTask = buildAgentTask({ audit, groups: allGroups, kindOf: findingKind, precisionOf: key => WILD_PRECISION[key] });
 
 const html = `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -2689,7 +2893,7 @@ ${buildFindingsSectionHTML(audit, allGroups)}
 </section>
 
 </details>
-<details class="supplement"><summary>${bi('執行摘要', 'Executive summary')}</summary>
+<details class="supplement" id="print-summary"><summary>${bi('執行摘要', 'Executive summary')}</summary>
 ${buildExecSummaryHTML(audit, allGroups)}
 </details>
 ${buildMethodologySectionHTML(audit)}
@@ -2705,6 +2909,12 @@ ${REPORT_INTERACTIONS}
 </body>
 </html>`;
 
+refuseOverwrite();
 mkdirSync(dirname(outputPath), { recursive: true });
 writeFileSync(outputPath, html.replace(/[ \t]+$/gm, ''), 'utf8');
 console.log(`Report written to: ${outputPath}`);
+if (agentOutputPath) {
+  mkdirSync(dirname(agentOutputPath), { recursive: true });
+  writeFileSync(agentOutputPath, `${JSON.stringify(agentTask, null, 1)}\n`, 'utf8');
+  console.log(`Agent task written to: ${agentOutputPath}`);
+}

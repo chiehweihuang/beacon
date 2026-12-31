@@ -530,14 +530,39 @@ candidate judged by the rules below → adversarial second pass re-judges every 
 are RECORDED, never silently edited.
 
 **Judgement rules** (the constitution for adjudication):
-- Elements inside `display:none` / `visibility:hidden` (inline), `aria-hidden="true"`,
-  or `[hidden]` subtrees are outside the accessibility tree: nothing there is a
-  violation OR a pass.
+- Elements inside `display:none` / `visibility:hidden` (inline, or a same-file CSS rule since
+  engine @22), `aria-hidden="true"`, `inert` or `[hidden]` subtrees are outside the
+  accessibility tree: nothing there is a violation OR a pass. When it cannot be told that
+  something is hidden, it is visible and judged: a selector the scanner does not read in full
+  (pseudo classes, attribute values, siblings, `:not()`) can show but never hide, content that
+  opens on hover, focus, `:target` or `:checked` counts as visible, and so do load-time cloaks
+  with a name on the scanner's list (`no-js`, `v-cloak`, `is-initialized` and similar) or on
+  `<html>` or `<body>`. Elements skipped because
+  of CSS are counted in `summary.skipped_hidden_by_css` and need a live check; the count is
+  not a finding and has no effect on the score.
 - `alt=""` on decorative images is CORRECT. A missing alt attribute is a violation.
 - Placeholder text is not a label. Text inside aria-hidden descendants or `[hidden]`
   elements does not name a control. A wrapped `<img alt="text">` DOES name its link.
+  Text that Chromium leaves out of a link or button name (inside `<article>`-like
+  containers, svg `<text>`, a tooltip on a plain inner element) is a review, not a violation
+  or a pass. So is a name made only of private-use (icon-font) characters, and a name whose
+  only text may not be there: shown on hover, focus or at some widths, generated or not, or
+  given to a component as a property.
+- Known limits of the hiding model. These can skip content a visitor sees, and it is then in
+  the skipped count: a class outside the loading list that a script adds or removes, content
+  that a script shows with an inline style (`.mySlides{display:none}` slideshows) or by removing
+  the hiding `<style>`, an
+  unclosed hidden link (the browser closes it at the next link), `all: unset`, an animation
+  that shows content, class names that differ only in letter case on a page without a doctype,
+  and a selector list with an invalid class name such as `.m,.1z`. Not in the count: text in a
+  child element that a partly read selector or a width query may hide (`.t:not(.on)`) still
+  counts as the name of the link or button around it. Around 500,000 nested links
+  end the scan with an error, not with a clean report.
+  Two cases are a `review` that could be more exact: a `title` next to generated text from
+  `content:var(--tw-content)`, which is taken for an icon, and nameless controls that a rule
+  such as `a:not(.b)::after{content:"x"}` may reach, which would otherwise be failures.
 - `meta-viewport` violations mean zoom-blocking (`user-scalable=no` /
-  `maximum-scale<5`), not tag presence.
+  `maximum-scale<2`, i.e. text cannot reach the 200% of 1.4.4), not tag presence.
 - Heading order is judged on the AT-visible sequence (hidden headings excluded);
   `role="heading" aria-level` participates; native headings with `role="presentation|none"` do not (implemented in engine @8).
 
@@ -572,7 +597,7 @@ not, and no automated tool decides it either).
 | 1.2.3 | Audio Description or Media Alternative (Prerecorded) | A | YES | NONE | — | `<track kind="descriptions">` is a checkable structural artifact (escape-hatch rule); no detector implemented |
 | 1.2.4 | Captions (Live) | AA | NO | NONE | — | no detector |
 | 1.2.5 | Audio Description (Prerecorded) | AA | YES | NONE | — | `<track kind="descriptions">` is the identical artifact to 1.2.2's caption-track check; no detector implemented |
-| 1.3.1 | Info and Relationships | A | YES | **PARTIAL** | `main-landmark-missing`; `heading-level-skipped`; `list-non-li-child`; `pdf-untagged`; `pdf-marked-false`; `pdf-encrypt-blocks-at`; `pdf-encrypt-a11y-bit-cleared` | table header/scope association, fieldset/legend grouping, aria-owns/describedby validity, reading-order mismatches, definition lists |
+| 1.3.1 | Info and Relationships | A | YES | **PARTIAL** | `main-landmark-missing`; `heading-level-skipped`; `list-non-li-child`; `list-item-orphan`; `pdf-untagged`; `pdf-marked-false`; `pdf-encrypt-blocks-at`; `pdf-encrypt-a11y-bit-cleared` | table header/scope association, fieldset/legend grouping, aria-owns/describedby validity, reading-order mismatches, definition lists |
 | 1.3.2 | Meaningful Sequence | A | YES | NONE | — | no DOM-order-vs-visual-order comparison exists in either script |
 | 1.3.3 | Sensory Characteristics | A | NO | NONE | — | no detector |
 | 1.3.4 | Orientation | AA | YES | NONE | — | no detector |

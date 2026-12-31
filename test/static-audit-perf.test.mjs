@@ -104,3 +104,33 @@ test('P8: a file that ends inside many unclosed <img tags (no > after them) stay
   const audit = runScanner(HEAD + '<img src="v.png">' + TAIL + rep('<img src=x ', 16000));
   assert.equal(count(audit, 'image-alt-missing'), 1);
 });
+
+// Growth-ratio checks instead of wall-clock caps: the load on the test box varies by 5x, a doubling
+// of the input does not. Each size is the minimum of 3 runs (one load spike cannot fail it) and the
+// small input runs for about 1 s or more (fixed start-up cost is a small share). Linear is ~2x; the
+// quadratic stack walk was ~4x (20 s at 360 KB, 84 s at 720 KB).
+const timed = (html) => {
+  let best = Infinity, audit;
+  for (let r = 0; r < 3; r++) { const t = Date.now(); audit = runScanner(html, { timeout: 120000 }); best = Math.min(best, Date.now() - t); }
+  return { ms: best, audit };
+};
+const RATIO = 3.2;
+
+test('structural pass: stray </b> end tags over a deep open stack scale linearly', () => {
+  // unclosed <span>s keep the stack deep; each stray </b> must cost O(1), not a walk of the whole stack
+  const page = (k) => timed(HEAD + rep('<span>x</b>', k) + TAIL);
+  const small = page(20000), big = page(40000);
+  assert.ok(big.ms < small.ms * RATIO, `stray end tags: ${small.ms} ms -> ${big.ms} ms, ratio ${(big.ms / small.ms).toFixed(2)} (limit ${RATIO})`);
+  assert.equal(count(big.audit, 'list-item-orphan'), 0);
+});
+
+test('structural pass: unclosed <span> before block/li start tags scales linearly', () => {
+  const div = (k) => timed(HEAD + rep('<span><div>x</div>', k) + TAIL);
+  const small = div(30000), big = div(60000);
+  assert.ok(big.ms < small.ms * RATIO, `block start tags: ${small.ms} ms -> ${big.ms} ms for 2x input`);
+  assert.equal(count(big.audit, 'list-item-orphan'), 0);
+  const li = (k) => timed(HEAD + '<ul>' + rep('<span><li>x', k) + '</ul>' + TAIL);
+  const lsmall = li(30000), lbig = li(60000);
+  assert.ok(lbig.ms < lsmall.ms * RATIO, `li start tags: ${lsmall.ms} ms -> ${lbig.ms} ms for 2x input`);
+  assert.ok(count(lbig.audit, 'list-item-orphan') > 0, 'each li sits under a span, a real orphan');
+});

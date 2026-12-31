@@ -1,6 +1,6 @@
 {
   "note": "Frozen wild regression corpus. Snapshots are real captured pages (gzipped); expected values were produced by the engine named below. Regenerate deliberately with beacon-benchmark-100/build-wild-corpus.mjs and explain every diff.",
-  "engine": "beacon-static-audit@18+ruleset.bde99ddc0571",
+  "engine": "beacon-static-audit@22+ruleset.bde99ddc0571",
   "built": "2026-08-09",
   "sites": [
     {
@@ -23,11 +23,11 @@
     {
       "id": 100116,
       "url": "https://debian.org",
-      "score": 81,
+      "score": 60,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
-        "input-label-missing": 1,
+        "input-label-missing": 7,
         "canonical-missing": 1,
         "jsonld-missing": 1,
         "contrast-not-verified": 1
@@ -99,7 +99,7 @@
         "image-alt-missing": 33,
         "frame-title-missing": 27,
         "list-non-li-child": 1,
-        "link-name-missing": 27,
+        "link-name-missing": 29,
         "input-label-missing": 1,
         "quality-link-generic": 1,
         "viewport-meta-missing": 1,
@@ -115,7 +115,6 @@
       "score": 100,
       "coverage": 48,
       "keys": {
-        "input-label-weak": 2,
         "quality-link-generic": 2,
         "motion-reduced-motion-missing": 1,
         "contrast-not-verified": 1
@@ -163,7 +162,7 @@
         "image-alt-missing": 21,
         "frame-title-missing": 1,
         "button-name-missing": 5,
-        "link-name-missing": 5,
+        "link-name-missing": 26,
         "input-label-weak": 4,
         "input-label-missing": 2,
         "quality-link-generic": 3,
@@ -180,7 +179,7 @@
       "coverage": 61,
       "keys": {
         "frame-title-missing": 1,
-        "link-name-missing": 34,
+        "link-name-missing": 52,
         "contrast-not-verified": 1
       }
     },
@@ -202,7 +201,7 @@
     {
       "id": 100759,
       "url": "https://un.org",
-      "score": 72,
+      "score": 66,
       "coverage": 48,
       "keys": {
         "html-lang-missing": 1,
@@ -211,19 +210,20 @@
         "meta-description-missing": 1,
         "canonical-missing": 1,
         "jsonld-missing": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "list-non-li-child": 1
       }
     },
     {
       "id": 100851,
       "url": "https://baidu.com",
-      "score": 34,
+      "score": 32,
       "coverage": 48,
       "keys": {
         "html-lang-missing": 1,
         "main-landmark-missing": 1,
         "headings-missing": 1,
-        "image-alt-missing": 16,
+        "image-alt-missing": 14,
         "input-label-weak": 1,
         "quality-link-generic": 2,
         "viewport-meta-missing": 1,
@@ -239,15 +239,14 @@
     {
       "id": 100900,
       "url": "https://qq.com",
-      "score": 34,
+      "score": 41,
       "coverage": 61,
       "keys": {
         "main-landmark-missing": 1,
         "headings-missing": 1,
-        "image-alt-missing": 48,
+        "image-alt-missing": 47,
         "frame-title-missing": 1,
         "list-non-li-child": 1,
-        "button-name-missing": 1,
         "link-name-missing": 28,
         "input-label-missing": 1,
         "quality-link-generic": 18,
@@ -281,7 +280,6 @@
       "coverage": 48,
       "keys": {
         "button-name-missing": 3,
-        "input-label-weak": 1,
         "jsonld-missing": 1,
         "large-fixed-width": 1,
         "contrast-not-verified": 1
@@ -290,16 +288,13 @@
     {
       "id": 101337,
       "url": "https://dns.com",
-      "score": 23,
+      "score": 33,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
         "image-alt-missing": 32,
-        "frame-title-missing": 1,
-        "button-name-missing": 1,
-        "link-name-missing": 1,
         "clickable-non-button": 1,
-        "input-label-weak": 3,
+        "input-label-weak": 1,
         "viewport-zoom-disabled": 1,
         "jsonld-missing": 1,
         "static-contrast-sub-threshold": 1,
@@ -307,7 +302,8 @@
         "motion-reduced-motion-missing": 1,
         "large-fixed-width": 1,
         "contrast-not-verified": 1,
-        "static-contrast-evidence": 1
+        "static-contrast-evidence": 1,
+        "link-name-missing": 4
       }
     },
     {
@@ -321,7 +317,7 @@
         "heading-level-skipped": 1,
         "image-alt-missing": 22,
         "frame-title-missing": 2,
-        "link-name-missing": 9,
+        "link-name-missing": 23,
         "input-label-missing": 1,
         "quality-alt-generic": 2,
         "meta-description-missing": 1,
@@ -335,30 +331,32 @@
     {
       "id": 101475,
       "url": "https://transip.eu",
-      "score": 90,
-      "coverage": 61,
+      "score": 65,
+      "coverage": 48,
       "keys": {
         "heading-level-skipped": 1,
         "clickable-non-button": 1,
         "canonical-missing": 1,
         "motion-reduced-motion-missing": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "button-name-missing": 2,
+        "link-name-missing": 2
       }
     },
     {
       "id": 101512,
       "url": "https://vietnamnet.vn",
-      "score": 32,
+      "score": 55,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
         "heading-level-skipped": 1,
-        "image-alt-missing": 2,
+        "image-alt-missing": 3,
         "frame-title-missing": 8,
-        "button-name-missing": 23,
-        "link-name-missing": 6,
+        "button-name-missing": 1,
+        "link-name-missing": 8,
         "input-label-weak": 3,
-        "quality-alt-filename": 17,
+        "quality-alt-filename": 16,
         "quality-alt-generic": 4,
         "jsonld-missing": 1,
         "large-fixed-width": 1,
@@ -368,12 +366,11 @@
     {
       "id": 101538,
       "url": "https://digi24.ro",
-      "score": 51,
+      "score": 53,
       "coverage": 48,
       "keys": {
         "button-name-missing": 3,
         "link-name-missing": 17,
-        "input-label-weak": 1,
         "auth-recaptcha-v2": 1,
         "viewport-zoom-disabled": 1,
         "large-fixed-width": 1,
@@ -383,16 +380,16 @@
     {
       "id": 101550,
       "url": "https://minhngoc.net.vn",
-      "score": 9,
+      "score": 7,
       "coverage": 61,
       "keys": {
         "main-landmark-missing": 1,
         "heading-level-skipped": 1,
         "image-alt-missing": 11,
-        "list-non-li-child": 4,
+        "list-non-li-child": 7,
         "button-name-missing": 1,
-        "link-name-missing": 6,
-        "input-label-missing": 4,
+        "link-name-missing": 11,
+        "input-label-missing": 5,
         "viewport-meta-missing": 1,
         "canonical-missing": 1,
         "jsonld-missing": 1,
@@ -425,18 +422,19 @@
       "coverage": 48,
       "keys": {
         "heading-level-skipped": 1,
-        "link-name-missing": 7,
+        "link-name-missing": 8,
         "focus-outline-removed": 1,
         "motion-reduced-motion-missing": 1,
         "large-fixed-width": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "button-name-missing": 3
       }
     },
     {
       "id": 101804,
       "url": "https://gotomeeting.com",
-      "score": 89,
-      "coverage": 61,
+      "score": 86,
+      "coverage": 48,
       "keys": {
         "list-non-li-child": 3,
         "quality-alt-generic": 2,
@@ -448,7 +446,7 @@
     {
       "id": 101895,
       "url": "https://facebook-hardware.com",
-      "score": 24,
+      "score": 14,
       "coverage": 35,
       "keys": {
         "main-landmark-missing": 1,
@@ -457,7 +455,8 @@
         "meta-description-missing": 1,
         "canonical-missing": 1,
         "jsonld-missing": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "link-name-missing": 1
       }
     },
     {
@@ -468,12 +467,11 @@
       "keys": {
         "main-landmark-missing": 1,
         "heading-level-skipped": 1,
-        "image-alt-missing": 62,
+        "image-alt-missing": 60,
         "list-non-li-child": 1,
-        "button-name-missing": 26,
-        "link-name-missing": 8,
+        "button-name-missing": 27,
+        "link-name-missing": 24,
         "clickable-non-button": 4,
-        "input-label-weak": 1,
         "viewport-zoom-disabled": 1,
         "canonical-missing": 1,
         "jsonld-missing": 1,
@@ -490,8 +488,8 @@
         "heading-level-skipped": 1,
         "image-alt-missing": 8,
         "list-non-li-child": 2,
-        "link-name-missing": 6,
-        "input-label-weak": 2,
+        "link-name-missing": 7,
+        "input-label-weak": 3,
         "quality-alt-generic": 5,
         "quality-link-generic": 7,
         "canonical-missing": 1,
@@ -517,11 +515,11 @@
     {
       "id": 102195,
       "url": "https://wpzoom.com",
-      "score": 85,
+      "score": 89,
       "coverage": 61,
       "keys": {
         "main-landmark-missing": 1,
-        "link-name-missing": 3,
+        "link-name-missing": 2,
         "static-contrast-sub-threshold": 1,
         "motion-reduced-motion-missing": 1,
         "large-fixed-width": 1,
@@ -553,9 +551,9 @@
         "image-alt-missing": 58,
         "frame-title-missing": 1,
         "button-name-missing": 1,
-        "link-name-missing": 5,
+        "link-name-missing": 21,
         "clickable-non-button": 1,
-        "input-label-weak": 2,
+        "input-label-weak": 1,
         "viewport-meta-missing": 1,
         "jsonld-missing": 1,
         "static-contrast-sub-threshold": 36,
@@ -568,13 +566,12 @@
     {
       "id": 102403,
       "url": "https://xv-ru.com",
-      "score": 39,
+      "score": 62,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
         "headings-missing": 1,
         "image-alt-missing": 48,
-        "button-name-missing": 50,
         "input-label-weak": 2,
         "canonical-missing": 1,
         "jsonld-missing": 1,
@@ -582,28 +579,30 @@
         "motion-reduced-motion-missing": 1,
         "large-fixed-width": 1,
         "contrast-not-verified": 1,
-        "static-contrast-evidence": 1
+        "static-contrast-evidence": 1,
+        "link-name-missing": 1,
+        "button-name-missing": 6
       }
     },
     {
       "id": 102559,
       "url": "https://pavietnam.vn",
-      "score": 35,
+      "score": 42,
       "coverage": 48,
       "keys": {
         "main-landmark-missing": 1,
         "heading-level-skipped": 1,
-        "image-alt-missing": 66,
-        "list-non-li-child": 9,
-        "button-name-missing": 10,
-        "link-name-missing": 2,
+        "image-alt-missing": 57,
+        "list-non-li-child": 1,
+        "link-name-missing": 6,
         "clickable-non-button": 11,
         "input-label-weak": 1,
         "quality-link-generic": 12,
         "focus-outline-removed": 1,
         "motion-reduced-motion-missing": 1,
         "large-fixed-width": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "button-name-missing": 12
       }
     },
     {
@@ -620,14 +619,14 @@
     {
       "id": 102741,
       "url": "https://vu.edu.pk",
-      "score": 64,
+      "score": 62,
       "coverage": 61,
       "keys": {
         "html-lang-missing": 1,
         "main-landmark-missing": 1,
         "heading-level-skipped": 1,
         "image-alt-missing": 27,
-        "link-name-missing": 1,
+        "link-name-missing": 6,
         "quality-link-generic": 10,
         "meta-description-missing": 1,
         "canonical-missing": 1,
@@ -648,11 +647,12 @@
         "heading-level-skipped": 1,
         "image-alt-missing": 4,
         "button-name-missing": 8,
-        "input-label-weak": 2,
+        "input-label-weak": 1,
         "input-label-missing": 1,
         "quality-label-role-echo": 1,
         "motion-reduced-motion-missing": 1,
-        "contrast-not-verified": 1
+        "contrast-not-verified": 1,
+        "link-name-missing": 3
       }
     },
     {

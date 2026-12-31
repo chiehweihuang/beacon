@@ -111,3 +111,146 @@ export function tagMatchAll(text, startRe, re, limit = Infinity) {
   }
   return matches;
 }
+
+// ---------------------------------------------------------------------------------------
+// Start/end-tag scanner that follows the HTML tokenizer states (tag name, before/after
+// attribute name, before attribute value, quoted / unquoted value, after quoted value), so
+// mangled attribute sequences resolve the way a browser resolves them: a `"`, `'`, `<` or a
+// later `=` inside an attribute NAME belongs to the name, `>` ends the tag except inside a
+// quoted value, and an unterminated tag at EOF is dropped. The quote-pairing regexes the
+// detectors use elsewhere desynchronise on such input and swallow the following openers.
+// Yields { index, end, close, rawTag, attrs: Map<lowercase name, value>, selfClosing }.
+// Comments, doctype, `<?` and `</` + non-letter are skipped without producing a token; raw-text
+// element bodies are NOT special-cased (callers mask script/style/etc. themselves).
+const WS = /[\t\n\f\r ]/;
+// Offset just past the comment whose `<!--` starts at `open`, per the tokenizer: `<!-->` and
+// `<!--->` are complete empty comments, otherwise the first `-->` or `--!>` ends it (or EOF).
+export function commentEnd(text, open) {
+  const body = open + 4;
+  if (text[body] === '>') return body + 1;
+  if (text[body] === '-' && text[body + 1] === '>') return body + 2;
+  const m = /--!?>/g;
+  m.lastIndex = body;
+  const hit = m.exec(text);
+  return hit ? hit.index + hit[0].length : text.length;
+}
+// Elements whose content is raw text / RCDATA in HTML content: no tags are tokenized inside.
+const RAW_TEXT = new Set(['textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'script', 'style', 'plaintext']);
+// `skipRanges` (sorted [start, end) pairs, e.g. script/style/comment bodies) are jumped over so
+// markup-looking text inside them never opens a tag that would run on to EOF.
+//
+// A caller that builds a tree passes `reader` and answers what only the tree knows:
+//   foreign()    is the insertion point inside svg/math content?
+//   raw          set after each start tag: did it open a raw-text element?
+//   comments     also yield { comment: true, index, end } for comments, doctypes and `<?…>`
+//   braces       JSX/Svelte: `{…}` is an attribute value, or an attribute on its own (a spread)
+//                A value that holds markup is listed in `fragments`: [start, end) inside its braces
+//   end          set to the offset of an unterminated tag, which is dropped with what follows
+export function* scanTags(text, skipRanges = [], reader = null) {
+  const n = text.length;
+  let braces = !!(reader && reader.braces);
+  const braceEnd = (open) => { // offset past the matching `}`; an unbalanced one turns braces off
+    const re = /[{}]/g;
+    re.lastIndex = open;
+    for (let depth = 0, m = re.exec(text); m; m = re.exec(text)) {
+      depth += m[0] === '{' ? 1 : -1;
+      if (depth === 0) return m.index + 1;
+    }
+    braces = false;
+    return -1;
+  };
+  let i = 0, r = 0, foreign = 0, htmlIn = 0; // htmlIn: open foreignObject (an HTML integration point) // foreign: open svg/math depth, where CDATA sections are text
+  while (i < n) {
+    const lt = text.indexOf('<', i);
+    if (lt === -1) return;
+    while (r < skipRanges.length && skipRanges[r][1] <= lt) r++;
+    if (r < skipRanges.length && skipRanges[r][0] <= lt) { i = skipRanges[r][1]; continue; }
+    const close = text[lt + 1] === '/';
+    const nameAt = lt + (close ? 2 : 1);
+    if (!/[a-zA-Z]/.test(text[nameAt] || '')) {
+      // not a tag: a comment/doctype/bogus comment ends at its own `>` (comments at `-->`)
+      const cdata = reader ? reader.foreign() : foreign > 0;
+      if (text.startsWith('<!--', lt)) i = commentEnd(text, lt);
+      else if (cdata && text.startsWith('<![CDATA[', lt)) { const e = text.indexOf(']]>', lt + 9); i = e === -1 ? n : e + 3; continue; }
+      else if (close || text[lt + 1] === '!' || text[lt + 1] === '?') { const e = text.indexOf('>', lt + 1); i = e === -1 ? n : e + 1; }
+      else { i = lt + 1; continue; }
+      if (reader && reader.comments) yield { comment: true, index: lt, end: i };
+      continue;
+    }
+    let p = nameAt;
+    // In component code the name stops at the first character no tag name holds, so `<a<a<a` is not rescanned to the end each time.
+    const code = reader && reader.braces && !close;
+    while (p < n && !WS.test(text[p]) && text[p] !== '/' && text[p] !== '>' && !(code && NOT_IN_TAG_NAME.test(text[p]))) p++;
+    const rawTag = text.slice(nameAt, p);
+    if (code && ((p < n && NOT_IN_TAG_NAME.test(text[p])) || isComparison(text, p))) { i = nameAt; continue; }
+    const attrs = new Map();
+    let selfClosing = false, ended = false, fragments = null;
+    const noteMarkup = (from, to) => { if (/<[a-zA-Z]/.test(text.slice(from, to))) (fragments ||= []).push([from + 1, to - 1]); };
+    while (p < n && !ended) {
+      while (p < n && WS.test(text[p])) p++; // before attribute name
+      if (p >= n) break;
+      const c = text[p];
+      if (c === '>') { p++; ended = true; break; }
+      if (c === '/') { p++; if (text[p] === '>') { selfClosing = true; p++; ended = true; } continue; }
+      let s = p;
+      if (braces && c === '{') {
+        const e = braceEnd(p);
+        if (e !== -1) { attrs.set(text.slice(p, e), ''); noteMarkup(p, e); p = e; continue; }
+      }
+      p++; // the first char is part of the name even when it is `=`
+      while (p < n && !WS.test(text[p]) && text[p] !== '/' && text[p] !== '>' && text[p] !== '=') p++;
+      const name = text.slice(s, p).toLowerCase();
+      while (p < n && WS.test(text[p])) p++; // after attribute name
+      let value = '';
+      if (text[p] === '=') {
+        p++;
+        while (p < n && WS.test(text[p])) p++; // before attribute value
+        const q = text[p];
+        const e = braces && q === '{' ? braceEnd(p) : -1;
+        if (e !== -1) {
+          value = text.slice(p, e);
+          noteMarkup(p, e);
+          p = e;
+        } else if (q === '"' || q === "'") {
+          const e = text.indexOf(q, p + 1);
+          if (e === -1) { p = n; break; }
+          value = text.slice(p + 1, e);
+          p = e + 1; // after attribute value (quoted): the next char is re-examined as a name start
+        } else if (q !== '>') {
+          s = p;
+          while (p < n && !WS.test(text[p]) && text[p] !== '>') p++;
+          value = text.slice(s, p);
+        }
+      }
+      if (!attrs.has(name)) attrs.set(name, value);
+    }
+    if (!ended) { // EOF inside a tag: dropped
+      if (reader) reader.end = lt;
+      return;
+    }
+    yield { index: lt, end: p, close, rawTag, attrs, selfClosing, fragments };
+    i = p;
+    const lc = rawTag.toLowerCase();
+    if (reader) {
+      if (reader.raw) i = rawTextEnd(text, lc, p);
+    } else if (lc === 'svg' || lc === 'math') foreign = close ? Math.max(0, foreign - 1) : selfClosing ? foreign : foreign + 1;
+    else if (lc === 'foreignobject' && foreign > 0) htmlIn = close ? Math.max(0, htmlIn - 1) : selfClosing ? htmlIn : htmlIn + 1;
+    else if (!close && (foreign === 0 || htmlIn > 0) && RAW_TEXT.has(lc)) {
+      i = rawTextEnd(text, lc, p);
+    }
+  }
+}
+// `i<n;i++`, `i<n - 1` or `a<b && c` in component code: what follows `<` cannot be a tag.
+const NOT_IN_TAG_NAME = /[;,(){}[\]=&|+*?!"'`<]/;
+function isComparison(text, from) {
+  let p = from;
+  while (p < text.length && WS.test(text[p])) p++;
+  return p > from && /^(?:[&|=?,;+^%!)\]*-]|\/(?!\s*>|[/*]))/.test(text.slice(p, p + 20));
+}
+// Raw text runs to the matching end tag (or EOF): `</name` followed by whitespace, `/` or `>`.
+function rawTextEnd(text, tag, from) {
+  const re = new RegExp(`</${tag}(?=[\\t\\n\\f\\r />])`, 'gi');
+  re.lastIndex = from;
+  const e = re.exec(text);
+  return tag === 'plaintext' || !e ? text.length : e.index;
+}

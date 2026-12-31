@@ -73,16 +73,16 @@ test('link-name: text links and aria-labelled links are not flagged', () => {
   assert.equal(linkNameFindings(audit).length, 0, 'named links must not be flagged');
 });
 
-test('link-name: image-wrapped links defer to image-alt; whitespace-only link is flagged', () => {
+test('link-name: an alt-less wrapped image gives no name; whitespace-only link is flagged', () => {
   const audit = runScanner(`<!DOCTYPE html><html lang="en"><head><title>t</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main>
 <a href="/named"><img src="/a.png" alt="Home"></a>
 <a href="/altless"><img src="/b.png"></a>
 <a href="/blank">   </a>
 </main></body></html>`);
-  // Any link wrapping an <img> defers to the image-alt check (avoids double-
-  // reporting and over-firing on hidden image links). Only the blank link is nameless.
-  assert.equal(linkNameFindings(audit).length, 1, 'only the blank link is a link-name hit');
+  // An <img> with no alt names nothing (accname; axe reports link-name AND image-alt), so the
+  // alt-less image link and the blank link are both nameless; the alt="Home" link is named.
+  assert.equal(linkNameFindings(audit).length, 2, 'the alt-less image link and the blank link are link-name hits');
   const imgAlt = audit.findings.filter((f) => /image/i.test(f.title) && /1\.1\.1/.test(f.wcag));
   assert.ok(imgAlt.length >= 1, 'alt-less <img> is surfaced by image-alt');
 });
@@ -153,7 +153,7 @@ test('meta-viewport: zoom-disabling viewport is flagged; zoomable is not', () =>
   assert.equal(findingsMatching(noScale, /viewport|zoom/i, /1\.4\.4/).length, 1, 'user-scalable=no must flag');
   const lowMax = runScanner(`<!DOCTYPE html><html lang="en"><head><title>t</title>
 <meta name="viewport" content="width=device-width, maximum-scale=1"></head><body><main><h1>x</h1></main></body></html>`);
-  assert.equal(findingsMatching(lowMax, /viewport|zoom/i, /1\.4\.4/).length, 1, 'maximum-scale<5 must flag');
+  assert.equal(findingsMatching(lowMax, /viewport|zoom/i, /1\.4\.4/).length, 1, 'maximum-scale=1 must flag');
   const ok = runScanner(`<!DOCTYPE html><html lang="en"><head><title>t</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5"></head><body><main><h1>x</h1></main></body></html>`);
   assert.equal(findingsMatching(ok, /viewport|zoom/i, /1\.4\.4/).length, 0, 'maximum-scale=5 is valid, must not flag');
@@ -189,8 +189,11 @@ test('list: a nested list is still examined on its own (matchAll must not consum
 <meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main>
 <ul><li>a</li><ul class="inner"><span>x</span><li>b</li></ul></ul>
 </main></body></html>`);
-  const hits = findingsMatching(audit, /list/i, /1\.3\.1/);
-  assert.equal(hits.length, 1, 'exactly the inner list (first child <span>) must flag; the outer list (first child <li>) must not');
+  // The first-child check (description "not <li>, <script>, or <template>") must flag only the
+  // inner list; the outer list's own direct <ul> child is caught separately by the stack pass.
+  const firstChild = findingsMatching(audit, /list/i, /1\.3\.1/).filter((f) => /not <li>, <script>, or <template>/.test(f.description));
+  assert.equal(firstChild.length, 1, 'exactly the inner list (first child <span>) flags by the first-child check');
+  assert.match(firstChild[0].description, /found <span>/);
 });
 
 // wild-precision round 2, P=0.867: comment nodes are not elements. A <ul> whose ONLY
@@ -236,7 +239,10 @@ test('list: a stray --> after a comment is text, not part of the comment', () =>
 <ul><!-- a --> stray --> <div>x</div></ul>
 <ul><!-- a --><div>flagged</div></ul>
 </main></body></html>`);
-  assert.equal(findingsMatching(audit, /list/i, /1\.3\.1/).length, 1, 'only the list whose first child is an element flags');
+  // First-child check only (the stack pass also reports any direct <div>, with different text).
+  const firstChild = findingsMatching(audit, /list/i, /1\.3\.1/).filter((f) => /not <li>, <script>, or <template>/.test(f.description));
+  assert.equal(firstChild.length, 1, 'only the list whose first child is an element flags');
+  assert.match(firstChild[0].code_before, /flagged/);
 });
 test('list: a non-li child after a long run of comments still flags', () => {
   const audit = runScanner(`<!DOCTYPE html><html lang="en"><head><title>t</title>

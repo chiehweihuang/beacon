@@ -165,17 +165,23 @@ export function detectLatinLanguage(text) {
   return { lang: top, confidence: topRate };
 }
 
-// BCP-47 SHAPE check, not a registry lookup: primary subtag must be 2-3 ALPHA
-// characters (the ISO 639-1/639-2/639-3 length range), optionally followed by
-// "-" subtags of 1-8 alphanumerics each (script/region/variant/extension —
-// zh-Hant, en-US, zh-Hant-TW all pass). Catches garbage like "english" (7
-// letters, not a valid primary-subtag length) that assessLang would otherwise
-// silently punt to UNMODELLED. Does NOT check the primary subtag against the
-// real ISO 639 registry — a shape-valid-but-fake code, or a shape-valid
-// country code substituted for a language code ("jp" for "ja"), is a
-// different failure mode already handled by assessLang's COUNTRY_AS_LANG path.
+// BCP-47 syntax check (RFC 5646 section 2.1), not a registry lookup: language, script, region,
+// variants, extensions and private use in that order, no repeated variant or extension
+// singleton. The one tightening: the grammar's 4-8 letter primary subtags are reserved and
+// none is registered, so a spelled-out name ("english") is rejected. A shape-valid country
+// code used as a language ("jp" for "ja") is a different failure, handled by assessLang.
+const LANG_TAG = new RegExp('^[a-z]{2,3}(?:-[a-z]{3}){0,3}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\\d{3}))?'
+  + '((?:-(?:[a-z0-9]{5,8}|\\d[a-z0-9]{3}))*)((?:-[a-wy-z0-9](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$', 'i');
+const PRIVATE_TAG = /^x(?:-[a-z0-9]{1,8})+$/i;
+const GRANDFATHERED = new Set(('en-gb-oed i-ami i-bnn i-default i-enochian i-hak i-klingon i-lux i-mingo i-navajo i-pwn i-tao i-tay i-tsu '
+  + 'sgn-be-fr sgn-be-nl sgn-ch-de art-lojban cel-gaulish no-bok no-nyn zh-guoyu zh-hakka zh-min zh-min-nan zh-xiang').split(' '));
 export function isWellFormedLangTag(tag) {
-  return /^[a-z]{2,3}(-[a-z0-9]{1,8})*$/i.test(String(tag ?? ''));
+  const value = String(tag ?? '').toLowerCase();
+  if (PRIVATE_TAG.test(value) || GRANDFATHERED.has(value)) return true;
+  const m = LANG_TAG.exec(value);
+  if (!m) return false;
+  const unique = (list) => new Set(list).size === list.length;
+  return unique(m[1].split('-').slice(1)) && unique(m[2].match(/-[a-z0-9](?=-)/g) || []);
 }
 
 // declaredLang: the raw <html lang> value (e.g. "en", "zh-Hant").

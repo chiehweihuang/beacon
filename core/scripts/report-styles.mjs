@@ -319,37 +319,39 @@ section{padding:2.2rem 0}
   min-height:44px}
 .fbtn[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .fbtn:hover{border-color:var(--border-strong)}
-.fgroup{border-top:1px solid var(--border);margin-bottom:1.5rem;
+.fgroup{border-top:1px solid var(--border);margin-bottom:.5rem;
   background:var(--bg)}
 .review-steps,.review-controls{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}
 .review-controls button{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--border);border-radius:0;min-height:44px;padding:.5rem 1rem}
 .review-category{border-top:2px solid var(--ink);padding:1.5rem 0}
 .category-heading h3{font-size:1.3rem;margin:0}
 .category-status{display:block;margin:.4rem 0;color:var(--ink-soft)}
-.category-content{padding-top:1rem}
-.finding-evidence{margin-top:1rem;border-top:1px solid var(--border);padding-top:.5rem}
+.category-content{padding-top:.5rem}
+.review-category.is-empty{padding:.75rem 0;border-top:1px solid var(--border)}
+.review-category.is-empty h3{font-size:1.05rem}
+.review-category.is-empty .category-status{margin:.15rem 0 0}
+.finding-evidence{margin-top:.5rem}
 .finding-evidence>summary{cursor:pointer;min-height:44px;padding:.5rem 0}
 .fg-title{margin:0}
 .fg-head{padding:1rem 0 .25rem;display:flex;flex-wrap:wrap;gap:.6rem 1rem;
   align-items:baseline}
 .fg-head .fg-title{font-size:1.08rem;font-weight:700;flex:1 1 260px;line-height:1.3}
 .fg-count{font-variant-numeric:tabular-nums;font-weight:800;font-size:1.05rem}
-.fg-body{padding:.5rem 0 1rem}
-.who-line{margin:0 0 .85rem;font-size:.93rem;color:var(--ink)}
+.fg-body{padding:0 0 .75rem}
+.fg-body>.loclist{margin-top:.75rem}
+.who-line{margin:0 0 .4rem;font-size:.93rem;color:var(--ink)}
 .who-line .who-badge{font-weight:700;color:var(--beacon)}
-.meta-row{display:flex;flex-wrap:wrap;gap:.45rem;margin:0 0 .9rem}
+.meta-row{display:flex;flex-wrap:wrap;gap:.45rem;margin:0}
 .diff{font-family:var(--mono);font-size:.82rem;line-height:1.55;border-radius:0;
   border:1px solid var(--border);overflow:hidden;margin:.2rem 0 1rem}
-/* pre-wrap + a hanging indent so a wrapped line's continuation aligns under
-   the code, not under the +/- tag glyph; overflow-wrap covers unbroken tokens
-   (long URLs/class chains) so nothing forces the box wider than its container. */
-.diff pre{margin:0;padding:.7rem .9rem .7rem 2.3rem;text-indent:-1.4rem;
+/* Long URLs and class chains wrap, so nothing forces the box wider than its container. */
+.diff pre{margin:0;padding:.7rem .9rem;
   white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .diff .before{background:var(--crit-bg);color:var(--ink)}
-.diff .tag{display:inline-block;font-weight:700;margin-right:.5rem;user-select:none;color:var(--crit)}
+.diff .rule-id{margin:0;padding:.4rem .9rem}
 .loclist{font-family:var(--mono);font-size:.8rem;color:var(--ink-soft);
   background:var(--surface);border:1px solid var(--border);border-radius:0;padding:.55rem .7rem;
-  margin:0 0 .6rem;max-height:8.5rem;overflow-y:auto}
+  margin:0 0 .6rem}
 .loclist span{display:inline-block;margin:.1rem .5rem .1rem 0;overflow-wrap:anywhere}
 .standard-line{font-size:.92rem;margin:.6rem 0 0;color:var(--ink-soft)}
 .standard-line strong{color:var(--beacon)}
@@ -479,6 +481,16 @@ main [id]{scroll-margin-top:var(--nav-offset,5rem)}
 .jump a[aria-current]{background:var(--step-active);border-bottom-color:var(--ink);text-decoration-thickness:3px}
 .review-controls button,.report-toolbar button,.tb-group{border-color:var(--ink-muted)}
 .review-controls button{border-width:2px}
+.handoff{margin-top:2rem;border-top:1px solid var(--border);padding-top:1.3rem}
+.handoff h2,.comparison h2{margin:0;font-size:1.12rem}
+.handoff h3{margin:1rem 0 .3rem;font-size:1rem}
+#prepare a{display:inline-flex;align-items:center;min-height:44px}
+.handoff-actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1rem 0 .5rem}
+.handoff button{font:inherit;font-weight:700;color:var(--ink);background:var(--surface);border:2px solid var(--ink-muted);border-radius:0;min-height:44px;padding:.5rem 1rem;cursor:pointer}
+.handoff summary{min-height:44px;padding:.6rem 0}
+.handoff pre{margin:.6rem 0;padding:.8rem;background:var(--surface);border:1px solid var(--border);white-space:pre-wrap;overflow-wrap:anywhere;font-size:.82rem;line-height:1.55}
+#engineer-message{font-family:var(--sans);font-size:.95rem}
+.comparison{margin:1.5rem 0;padding-top:1rem;border-top:1px solid var(--border)}
 main summary{border-bottom:2px solid var(--ink-muted)}
 summary{cursor:pointer;text-decoration:underline;text-underline-offset:.25em;text-decoration-thickness:1px;overflow-wrap:anywhere}
 summary:hover,summary:focus-visible,a:hover,a:focus-visible,button:hover,button:focus-visible{background:var(--interaction-bg);text-decoration:underline;text-decoration-thickness:3px;text-underline-offset:.25em}
@@ -509,7 +521,7 @@ main a{text-decoration:underline;text-underline-offset:.2em}
   .fixcard,.catcard,.honesty,.metric,.exec,.exec-head,.exec-body,.risk-card,.manual-check-card,.reader-task-evidence,.aeo-disclaimer,.life-safety-banner{padding-left:0;padding-right:0;border-left:0;border-right:0}
   .fixcard .rank{position:static}
   .fg-head .fg-title{flex-basis:100%}
-  .diff pre{padding-left:1.4rem;padding-right:0}
+  .diff pre{padding-left:.5rem;padding-right:0}
   .reader-status,.reader-intent-grid>div,.reader-notes,.reader-step,.axe-outcome-list{padding-left:0;padding-right:0;border-left:0;border-right:0}
   .loclist{padding-left:0;padding-right:0;border-left:0;border-right:0}
   .prio li{padding-left:0;padding-top:2.2rem}
@@ -528,6 +540,10 @@ main a{text-decoration:underline;text-underline-offset:.2em}
   section{padding:.6rem 0;break-inside:avoid}
   .exec{break-before:page;border:1px solid #000;box-shadow:none}
   .fgroup,.catcard,.fixcard{break-inside:avoid;box-shadow:none}
-  .loclist{overflow:visible;max-height:none}
+  .handoff{display:none}
+  body[data-print="summary"] main>:not(#print-summary),body[data-print="summary"] footer,body[data-print="summary"] #print-summary>summary{display:none!important}
+  body[data-print="summary"] .exec,body[data-print="summary"] section{break-before:auto;break-inside:auto}
+  .prio li{break-inside:avoid}
+  body[data-print="summary"] #print-summary,body[data-print="summary"] #layer-client{margin:0;padding:0;border:0}
 }
 `;

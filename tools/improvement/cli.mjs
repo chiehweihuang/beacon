@@ -8,12 +8,12 @@
 //   validate --worktree DIR [--patch FILE] [--labels FILE] [--write-ops]
 //   record
 //   publish --manifest FILE --out DIR
+//   gate --base DIR --candidate DIR --pages DIR ...   (no --config; see gate.mjs)
 //   --break-stale-lock   remove a lock whose holder pid is dead (logs a receipt)
 // One JSON object on stdout. Exit: 0 ok, 2 refused/invalid input, 3 lock or conflict, 1 unexpected.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
   ImproveError, FLOW, acquireLock, fail, atomicWrite, listCandidates, loadCandidate, newCandidate, readJson,
   saveCandidate, sha256, terminate, transition, verifyEvidence,
@@ -23,6 +23,7 @@ import { classify, heads, planSelect } from './select.mjs';
 import { freezeEvidence } from './evidence.mjs';
 import { reproduce, scannerOf } from './reproduce.mjs';
 import { accuracyOf, patchBound, validate } from './validate.mjs';
+import { gate, isMain } from './gate.mjs';
 
 const BOOLEAN = new Set(['write-ops', 'break-stale-lock', 'pending']);
 
@@ -243,6 +244,7 @@ async function run(ctx) {
 const COMMANDS = { observe, select, prepare, reproduce: reproduceCmd, validate: validateCmd, record: recordCmd, publish: publishCmd, status: statusCmd, run };
 
 export async function main(argv) {
+  if (argv[0] === 'gate') return gate(argv.slice(1)); // no config or lock; repeatable --pages
   let lock = null;
   try {
     const { command, args } = parseArgs(argv);
@@ -262,4 +264,4 @@ export async function main(argv) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

@@ -23,8 +23,8 @@ export function renderFinding({ id, category, titleHTML, countHTML, statusHTML, 
 }
 
 export function renderCategory({ id, nameHTML, statusHTML, contentHTML, backHTML }) {
-  return `<section class="review-category" id="${id}" aria-labelledby="${id}-title">
+  return `<section class="review-category${contentHTML ? '' : ' is-empty'}" id="${id}" aria-labelledby="${id}-title">
     <header class="category-heading"><h3 id="${id}-title">${nameHTML}</h3><p class="category-status">${statusHTML}</p></header>
-    <div class="category-content">${contentHTML}<a href="#${id}">${backHTML}</a></div>
+    ${contentHTML ? `<div class="category-content">${contentHTML}${backHTML ? `<a href="#${id}">${backHTML}</a>` : ''}</div>` : ''}
   </section>`;
 }

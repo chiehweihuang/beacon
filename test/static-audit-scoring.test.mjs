@@ -257,14 +257,14 @@ test('pass evidence is positive: suppression heuristics and empty labels do not 
 <input data-id="tracker" type="text">
 </main>`);
   const { audit } = run({ html, args: ['--date', '2020-01-01'] });
-  // Neither the img-wrapping link (fail deferral) nor the data-alt image may add a pass.
-  // Only the wrapped img is flagged: data-alt= also suppresses the FAIL detector (`\balt=`
-  // matches inside data-alt) — a pre-existing detector blind spot, out of scope here; the
-  // invariant under test is that a suppressed fail never becomes a pass.
+  // Neither the alt-less-img link (now a link-name fail, since an img without alt names
+  // nothing) nor the data-alt image may add a pass. Both images are flagged: data-alt is not alt.
   assert.equal(cat(audit, 'screenreader').pass, base, 'img-wrap link and data-alt img must not add passes');
-  assert.equal(audit.findings.filter((f) => f.key === 'image-alt-missing').length, 1);
-  // Empty aria-label button escapes the nameless detector (suppression) but is NOT a pass.
-  assert.equal(cat(audit, 'keyboard').state, 'not-applicable', 'empty aria-label is not name evidence');
+  assert.equal(audit.findings.filter((f) => f.key === 'image-alt-missing').length, 2);
+  // An empty aria-label is not name evidence (accname falls through to content): the empty
+  // button is a caught keyboard failure, never a pass.
+  assert.equal(cat(audit, 'keyboard').pass, 0, 'empty aria-label is not name evidence');
+  assert.ok(cat(audit, 'keyboard').fail >= 1, 'the empty-aria-label button is a caught button-name violation');
   // data-id is not label evidence: since the \sid= anchoring fix it no longer even
   // suppresses the fail — the unlabelled input is caught outright.
   assert.equal(cat(audit, 'forms').pass, 0, 'data-id must not count as a labelled-input pass');
@@ -329,12 +329,13 @@ test('subtrees hidden from the accessibility tree produce no findings and no pas
   <button></button>
   <a href="/dead"></a>
   <ul><div>not-li</div></ul>
+  <li>orphan</li>
   <img alt="hidden but labelled" src="ok.png">
 </div>`;
   const html = PAGE.replace('</main>', `${hiddenBlock('style="display:none"')}${hiddenBlock('style="visibility: hidden;"')}${hiddenBlock('aria-hidden="true"')}${hiddenBlock('hidden')}</main>`);
   const base = run({ args: ['--date', '2020-01-01'] }).audit;
   const { audit } = run({ html, args: ['--date', '2020-01-01'] });
-  for (const key of ['image-alt-missing', 'frame-title-missing', 'button-name-missing', 'link-name-missing', 'list-non-li-child']) {
+  for (const key of ['image-alt-missing', 'frame-title-missing', 'button-name-missing', 'link-name-missing', 'list-non-li-child', 'list-item-orphan']) {
     assert.equal(audit.findings.filter((f) => f.key === key).length, 0, `${key} must not fire inside hidden subtrees`);
   }
   assert.equal(cat(audit, 'screenreader').pass, cat(base, 'screenreader').pass, 'hidden elements are not pass evidence either');
@@ -368,10 +369,10 @@ test('link accessible-name from wrapped images follows alt semantics', () => {
 </main>`);
   const { audit } = run({ html, args: ['--date', '2020-01-01'] });
   const linkFindings = audit.findings.filter((f) => f.key === 'link-name-missing');
-  assert.equal(linkFindings.length, 1, 'only the all-empty-alt link is a link-name violation');
-  assert.match(linkFindings[0].code_before || linkFindings[0].location, /decorative-only|snapshots|page/, 'the flagged link is the alt="" one');
-  // named-by-alt link counts as a screenreader pass; the alt-less-img link stays deferred
-  // to image-alt (one img finding), neither pass nor fail for link-name.
+  assert.equal(linkFindings.length, 2, 'the alt="" link and the alt-less link are link-name violations');
+  assert.ok(linkFindings.some((f) => /decorative-only/.test(f.code_before)), 'the alt="" link is flagged');
+  assert.ok(linkFindings.some((f) => /no-alt/.test(f.code_before)), 'the alt-less link is flagged (an img without alt names nothing)');
+  // named-by-alt link counts as a screenreader pass; the alt-less img is also an image-alt finding.
   assert.equal(audit.findings.filter((f) => f.key === 'image-alt-missing').length, 1);
 });
 

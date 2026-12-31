@@ -5,7 +5,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lcsMerge } from '../tools/lcs.mjs';
 import { buildVariant, findDuplicatedLines } from '../tools/markers.mjs';
-import { CONTENT } from '../tools/manifest.mjs';
+import { CONTENT, GENERATED } from '../tools/manifest.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => readFileSync(resolve(ROOT, p), 'utf8').replace(/\r\n?/g, '\n'); // normalize CRLF→LF (autocrlf working tree)
@@ -45,4 +45,27 @@ test('references + scripts on every propagated surface match CORE (the source of
 
 test('inspect has no unannotated duplicated reordered content', () => {
   assert.deepEqual(findDuplicatedLines(read('core/content/inspect.md')), []);
+});
+
+test('inspect links resolve from each installed entry and ship the same references as core', () => {
+  const guides = GENERATED.filter(e => e.src.startsWith('core/references/inspect-'));
+  assert.ok(guides.length > 0);
+  for (const entry of GENERATED.filter(e => e.src === 'core/content/inspect.md')) {
+    const root = dirname(dirname(entry.out));
+    const surface = guides.filter(e => dirname(dirname(e.out)) === root);
+    assert.equal(surface.length * 2, guides.length);
+    const paths = new Set();
+    for (const file of [entry.out, ...surface.map(e => e.out)]) {
+      for (const [, link] of read(file).matchAll(/\]\(([^)]+\.md)\)/g)) {
+        const target = resolve(ROOT, dirname(file), link);
+        assert.equal(dirname(target), resolve(ROOT, root, 'references'), `${file}: ${link} leaves this plugin`);
+        assert.ok(read(target).trim(), `${file}: empty ${link}`);
+        if (file === entry.out) paths.add(target);
+      }
+    }
+    for (const { src, out } of surface) {
+      assert.ok(paths.has(resolve(ROOT, out)), `${entry.out} does not lead to ${out}`);
+      assert.equal(read(out), read(src), `${out} differs from core`);
+    }
+  }
 });

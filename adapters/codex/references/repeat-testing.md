@@ -2,6 +2,8 @@
 
 Use this flow when iterating on UI repeatedly. The normal interface is a Codex goal or skill invocation; CLI commands are internal helpers Codex may run for repeatability.
 
+For a full inspection use [the inspection workflow](beacon-inspect.md). The examples below assume a fresh private round folder outside the scanned paths. Substitute the resolved plugin scripts and a new folder each round. Never reuse an input or previous output as a destination.
+
 ## Goal-First Invocation
 
 User-facing examples:
@@ -47,7 +49,7 @@ Codex may generate the HTML report:
 ```bash
 node scripts/generate-report.mjs \
   reports/a11y/audit-results.json \
-  --output reports/a11y/a11y-report.html
+  --output reports/a11y/a11y-report.html --agent-output reports/a11y/a11y-agent-task.json
 ```
 
 Compare against a previous run:
@@ -56,7 +58,7 @@ Compare against a previous run:
 node scripts/generate-report.mjs \
   reports/a11y/audit-results.json \
   --previous reports/a11y/previous-audit-results.json \
-  --output reports/a11y/a11y-report.html
+  --output reports/a11y/a11y-report.html --agent-output reports/a11y/a11y-agent-task.json
 ```
 
 ## Rendered Design QA Gate
@@ -74,7 +76,7 @@ node scripts/design-qa.mjs \
 - Exit `2`: blocking overflow, text-width, font, or page-error evidence exists.
 - Exit `3`: one or more viewport captures failed; do not claim coverage.
 
-Patch only within the user's authorized scope. Rerun after each root-cause fix, keeping at most three round ledgers. Stop earlier when the same blocker repeats without new evidence. Actual 200% browser zoom, viewport-level dead space, supported locales/states, and human visual quality cannot be replaced by CSS zoom, DPR, screenshots alone, or this script.
+Patch only within the user's authorized scope. Rerun after each root-cause fix, retaining all evidence and making at most three correction rounds. Stop earlier when the same blocker repeats without new evidence. Actual 200% browser zoom, viewport-level dead space, supported locales/states, and human visual quality cannot be replaced by CSS zoom, DPR, screenshots alone, or this script.
 
 ## What This Catches Well
 

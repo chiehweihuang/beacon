@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Report for three readers**: the first view states in plain language what visitors run into, and
+  offers a message to copy for an engineer. Finding cards show location and code without opening the
+  evidence. `generate-report.mjs --agent-output <path>` writes the compact agent task that the report
+  also shows (`beacon-agent-task/1`), including measured precision where it exists.
+- **Before/after list**: `--previous` now lists the rules whose count or nearby code changed, names what differs between the two
+  checks (tool version, scope, method), and says when more hidden items went unchecked.
+- **What to prepare**: the report lists the content only the site owner can provide before a repair, and each item in the agent task
+  says what to ask and how to retest.
 - **Viewport tiers** (`core/scripts/viewport-tiers.mjs`): three nested check levels
   (`quick`, `feature`, `full`) with more phone widths and fewer laptop/tablet widths.
   Phone, tablet, and the unfolded Galaxy Z Fold 6 (744x860) run under Playwright mobile
@@ -12,13 +20,78 @@
   blocks once per turn when UI files changed without a covering `quick` design-qa result;
   `PreToolUse` denies `git commit` without a `feature`-level result.
 
+- **Page model** (`core/scripts/page-model.mjs`): one tokenizer and tree for the static
+  scanner, with decoded attributes, inert content, an ID index, same-file CSS hiding and
+  accessible names. In a whole HTML file the tree holds the `html`, `body`, `tbody` and `tr`
+  elements the parser implies where their tags are left out, so selectors that name them
+  match as they do in a browser for those pages. `</body>` and `</html>` leave the body
+  open, a table part ends an open `caption` or `colgroup`, a heading ends the heading
+  before it, and page CSS does not apply inside a declarative shadow root.
+
 ### Changed
 
+- **Engine bumped `beacon-static-audit@19` → `@22`** (`@20` and `@21` were never released). Scores are not
+  comparable with `@19` and can move either way; keep the old report when you compare.
+- **New failures**, all scored as critical, so a page can score lower: an `<li>` outside a list
+  (`list-item-orphan`), alt text that is only the file name (`image-alt-missing`), elements with
+  `role="button"` or `role="link"` without a name, a link whose only content is an image without alt,
+  any wrong child of a list (not only the first), a name or title that is only spaces, an
+  `aria-labelledby` that points to a missing ID, and a field whose only label is empty, even with a placeholder.
+- **A pass needs proof**: a link, button, image, frame or field whose name only an expression can supply
+  (`:aria-label="label"`, `{label}`, `{{ label }}`) is no longer counted as a pass. It is still no finding.
+  An element with `role="button"` or `role="link"` is scored like the native element, named or not, so
+  component files and pages with custom controls score differently than with `@19`.
+- **Large stylesheets.** The page model indexes up to 200,000 selector–declaration pairs per HTML
+  file. If another pair would exceed the limit, it ignores the file’s `<style>` blocks and the
+  `hidden` attribute when checking visibility and accessible names. Inline styles still affect
+  visibility. The scanner issues a `styles-not-read` notice, counts no passes for that file and
+  reports would-be failures as reviews with an explanation. The same happens when matching
+  selectors against elements runs out of its step budget part way through a file. The budget is five
+  times larger and is charged by the work a step does (a matched rule, long names, `attr()`
+  lookups), so a 3.7 MB real page is read in full while pages built to be slow stay bounded.
+- **Static checks for button and link names**: the review for a button or link whose name
+  could not be confirmed says so, instead of saying what Chromium computes. A `<button role="link">`
+  is called a link.
+- **Ten rules read the page model**: html-lang-missing, html-lang-invalid,
+  document-title-missing, button-name-missing, link-name-missing, image-alt-missing,
+  frame-title-missing, input-label-missing, list-non-li-child and viewport-zoom-disabled read
+  the page model instead of matching text. `html-lang-invalid` checks full BCP 47 syntax and
+  `viewport-zoom-disabled` reports only a limit below 200% (was: below 5).
+  Names follow Chromium: text inside an `<article>`-like container, svg `<text>` and a
+  tooltip on a plain inner element do not name a link or button, and an empty `<label>` is not
+  replaced by title or placeholder. A link or button that holds such text is reported as
+  `review` under the same key, on a card of its own in the report; one without any text or
+  name source stays a failure. A name made only of icon-font (private use) characters is a
+  `review` too, never a pass. So is text that may not be there: a tooltip that CSS shows on
+  hover, focus or at some widths, whether generated or in a child element, and markup a
+  component gets as a property. The same goes for the label of an input.
+- **Content hidden by CSS is no longer judged** by the rules above, so a page with problems
+  inside closed menus or dialogs has fewer findings and can score higher than with `@19`.
+  A rule counts as hiding when its selector is read in full. In the other cases the content is
+  judged: a selector that is only partly read, content that opens on hover, focus, `:target` or
+  `:checked`, a load-time cloak with a name the scanner knows (`no-js`, `v-cloak`,
+  `is-initialized` and similar) or on `<html>` or `<body>`, a missing layer order. Content
+  that a script reveals through any other name is skipped, and counted.
+  `summary.skipped_hidden_by_css`, the HTML report and the agent task give the number of links, buttons,
+  fields, images, frames and lists skipped this way; they need a live check. The number is
+  information and does not change the score.
+- Component files (JSX, TSX, Vue, Svelte): markup inside `{…}` attribute values is read
+  (render props, `element={<Page />}`), and a comparison written `i<n`, followed by an operator
+  or punctuation, is not taken for a tag. An element with a spread (`<img {...props} />`) is no
+  longer reported for a missing alt, name, title or label, because the spread may hold it. A
+  `<label htmlFor>` counts when it holds text, a component or custom element, a slot, or bound
+  text, or has a spread itself. A spread on an element inside the label does not count.
 - `design-qa.mjs`: `--level` (default `full`), per-viewport browser contexts with
   emulation, `metadata.level`, `metadata.viewports` now lists labels; engine
   `beacon-design-qa@2`.
 - `tier2-audit.mjs`: `--level` (default `feature`: 320x720, 360x780, 768x1024, 1280x900);
   engine `beacon-tier2-audit@3` because touch-target findings change under emulation.
+
+### Fixed
+
+- The report no longer says reduced-motion handling is missing when the scanner found it.
+- One rule with both failed and unverified findings is shown as two groups instead of taking the
+  first one's status.
 
 ## [3.6.0] — 2026-08-29
 
