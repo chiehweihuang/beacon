@@ -6,26 +6,33 @@ export const minus = (a, b) => { const left = [...b]; return a.filter((x) => { c
 
 // Turns one scanner run into per-rule line bags, or says why the run cannot be trusted. A run that cannot be
 // trusted must never be scored and must never be mistaken for a page that is legitimately set aside.
-export function readScan(proc, text, lineCount) {
+export function readScan(proc, text, lineCount, file = 'page.html') {
   if (proc.error || proc.signal || proc.status !== 0) return { ok: false, why: 'exit' };
-  let findings;
-  try { findings = JSON.parse(text).findings; } catch { return { ok: false, why: 'json' }; }
+  let doc;
+  try { doc = JSON.parse(text); } catch { return { ok: false, why: 'json' }; }
+  const findings = doc?.findings;
   if (!Array.isArray(findings)) return { ok: false, why: 'shape' };
+  // The report must be about this one file and must be whole: one file scanned, as many findings as it says.
+  if (doc.summary?.total_findings !== findings.length) return { ok: false, why: 'count' };
+  if (!(doc.metadata?.audit_methods || []).some((m) => /^Static scan of 1 UI-like file\(s\)/.test(m))) return { ok: false, why: 'files' };
   const out = { ok: true, aside: false, [RULES[0]]: [], [RULES[1]]: [] };
   for (const f of findings) {
-    if (!f || typeof f.key !== 'string' || typeof f.check !== 'string') return { ok: false, why: 'shape' };
+    if (!f || typeof f.key !== 'string') return { ok: false, why: 'shape' };
     if (!RULES.includes(f.key)) continue;
+    // Validate first, sort after: a finding that is not a well-formed verdict on this file is a broken report,
+    // never a reason to set the page aside.
+    if (VERDICTS[f.check] !== f.action) return { ok: false, why: 'verdict' };
     const more = f.more_count ?? 0;
     if (!Number.isInteger(more) || more < 0) return { ok: false, why: 'shape' };
+    const loc = String(f.location ?? '');
+    const line = loc.startsWith(`${file}:`) && /^[1-9]\d*$/.test(loc.slice(file.length + 1)) ? Number(loc.slice(file.length + 1)) : NaN;
+    if (!(line <= lineCount)) return { ok: false, why: 'location' };
     // A grouped finding names one line for several nodes and a review-level finding is not a verdict.
-    if (more || f.check !== 'fail') { out.aside = true; continue; }
-    const m = /:(\d+)$/.exec(String(f.location ?? ''));
-    const line = m ? Number(m[1]) : NaN;
-    if (!Number.isInteger(line) || line < 1 || line > lineCount) return { ok: false, why: 'location' };
-    out[f.key].push(line);
+    if (more || f.check !== 'fail') out.aside = true; else out[f.key].push(line);
   }
   return out;
 }
+const VERDICTS = { fail: 'direct-fix', review: 'human-verify' };
 
 // backendNodeId -> marker index, from a DOM.getDocument tree. Attribute lists alternate name, value, so only
 // even positions are names. Throws when a marker is malformed, out of range or used twice.

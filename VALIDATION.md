@@ -581,10 +581,13 @@ or stopped matching, and how many findings the change adds or removes on each si
 - The job fails when the measurement cannot be trusted: Chromium does not start or refuses to turn scripts
   off, no page can be scored, or more than a tenth of the pages are unverified. A page is unverified when the
   browser cannot show it is that page fully loaded with a DOM and an accessibility root, or when either
-  scanner exits non-zero, writes no readable result, or reports a line that is not in the file.
+  scanner exits non-zero, writes no readable result, reports on another file or a different number of
+  findings than it lists, or gives one of the two rules a verdict or a line that is not valid.
 - A page is set aside, and counted separately by cause, when a finding is grouped or review-level, when a
   browser target carries no marker, or when the page already contains the marker text. Markers go on
   `button`, `li`, `input` and any element whose `role` attribute mentions `button`.
+- Known blind spots: an `<li>` inside a closed shadow root is not seen, and text that looks like a start
+  tag inside a comment, a script or an attribute value receives a marker like a real tag.
 - Two targets of one rule on one source line cannot be told apart, so a miss that moves between them is
   not seen. A miss that moves to another line or another rule counts as one removed and one added.
 - The pages are synthetic. The check shows whether a change moved toward the browser on those shapes.

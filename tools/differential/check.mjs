@@ -5,7 +5,8 @@
 //   list-item-orphan     reference = DOM structure: a visible HTML <li> whose parent element is not ul/ol/menu/dir.
 //                        This is NOT an accessibility-tree test; an <li> inside an inert subtree still counts.
 // A scanner regression exits 0. The job fails only when the measurement itself cannot be trusted.
-// Limits: synthetic pages; two rules; scripts off; two targets of one rule on one line cannot be told apart.
+// Limits: synthetic pages; two rules; scripts off; two targets of one rule on one line cannot be told apart; an <li>
+// inside a closed shadow root is not seen; a tag-like string inside a comment, script or attribute value gets a marker too.
 //   node tools/differential/check.mjs --base <repo root> --head <repo root> [--pages <module>] [--expect <n>] [--summary <file>]
 // Chromium comes from $CHROME (default google-chrome). No dependency: Node 22 (global WebSocket) and the browser's own port.
 import { spawn, spawnSync } from 'node:child_process';
@@ -76,9 +77,9 @@ async function reference(url, count, lineOf) {
   if (!await Promise.race([p.then(() => 1), sleep(10000)])) throw new Error('load');
   const seen = JSON.parse((await send('Runtime.evaluate', { expression: probe, returnByValue: true })).result.value);
   const doc = (await send('DOM.getDocument', { depth: -1, pierce: true })).root;
-  const ax = (await send('Accessibility.getFullAXTree')).nodes;
+  const ax = (await send('Accessibility.getFullAXTree', { frameId: nav.frameId })).nodes; // this navigation's frame only
   if (seen.href !== url || seen.ready !== 'complete' || doc.documentURL !== url) throw new Error('identity');
-  if (!doc.children?.length || !ax.some((x) => x.role?.value === 'RootWebArea')) throw new Error('empty tree');
+  if (!doc.children?.length || !ax.some((x) => !x.ignored && x.role?.value === 'RootWebArea')) throw new Error('empty tree');
   const mark = markers(doc, count);
   const line = (k) => { if (!/^\d+$/.test(k) || +k >= count) throw new Error('bad marker'); return lineOf[+k]; };
   const unnamed = ax.filter((x) => !x.ignored && x.role?.value === 'button' && !(x.name?.value || '').trim());
@@ -97,7 +98,7 @@ const lostPages = []; const corpus = createHash('sha256');
 for (const [name, raw] of pages) {
   T.pages++; corpus.update(`${name}\0${raw}\0`);
   // The marker must not already mean something to the page (a selector on it would change what is measured).
-  if (raw.includes('data-bdiff-n')) { T.aside++; T.asideWhy.marker++; continue; }
+  if (/data-bdiff-n/i.test(raw)) { T.aside++; T.asideWhy.marker++; continue; }
   let k = 0; const lineOf = [];
   // The same marked bytes go to the browser and to both scanners, so a marker cannot favour one side.
   // Marked: button, li, input, and any element whose role attribute mentions button (a div made into a button is
