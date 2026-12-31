@@ -1009,6 +1009,41 @@ test('input buttons: uncertain names do not yield a failure or a pass', () => {
   assert.equal(passes(dynamic, 'jsx').keyboard, 0);
 });
 
+test('orphan items: only in-page CSS that proves hiding suppresses the finding', () => {
+  const item = '<div><li class="item">Tea</li></div>';
+  const page = (css, markup = item) => '<style>' + css + '</style>' + markup;
+  check('list-item-orphan', [
+    [0, page('.item{display:none}')],
+    [0, page('.item{visibility:hidden}')],
+    [0, page('div{display:none}')],
+    [0, page('div{visibility:hidden}')],
+    [0, page('@media screen{.item{display:none}}')],
+    [0, '<div><li style="display:none">Tea</li></div>'],
+    [1, page('.item{display:block}')],
+    [1, page('.other{display:none}')],
+    [1, page('div{visibility:hidden}.item{visibility:visible}')],
+    [1, page('.item{display:none}.item{display:block}')],
+    [1, page('@media print{.item{display:none}}')],
+    [1, page('@media(min-width:900px){.item{display:none}}')],
+    [1, page('.item{display:none}@media(min-width:900px){.item{display:block}}')],
+    [1, page('.item{display:none}.item:hover{display:block}')],
+    [1, '<link rel="stylesheet" href="unavailable.css">' + item],
+  ], inBody);
+  const pair = auditOf('.off{display:none}', '<div><li class="off">Tea</li>\n<li>Water</li></div>');
+  assert.deepEqual(pair.findings.filter(f => f.key === 'list-item-orphan').map(f => [f.location, f.check]), [['a.html:2', 'fail']]);
+});
+
+test('orphan items: inline styles stop at the real tag and descendants can restore visibility', () => {
+  check('list-item-orphan', [
+    [1, '<div data-x=y"><span style=display:none a=b"></span><li>Tea</li></div>'],
+    [0, '<div data-x=y"><span style=display:none a=b"></span><li style=display:none>Tea</li></div>'],
+    [1, '<div style="visibility:hidden"><li style="visibility:visible">Tea</li></div>'],
+    [0, '<div style="display:none"><li style="display:block">Tea</li></div>'],
+    [0, '<div aria-hidden="true"><li style="visibility:visible">Tea</li></div>'],
+    [0, '<div hidden><li style="visibility:visible">Tea</li></div>'],
+  ], inBody);
+});
+
 test('repeated declarations in one rule are read in full, whatever their number', () => {
   const many = `${'b,'.repeat(20000)}b{${'display:block;'.repeat(3000)}}`; // 60 million pairs
   // The rule after the heavy one still decides, as in the browser.

@@ -1,6 +1,6 @@
 {
   "note": "Frozen wild regression corpus. Snapshots are real captured pages (gzipped); expected values were produced by the engine named below. Regenerate deliberately with beacon-benchmark-100/build-wild-corpus.mjs and explain every diff.",
-  "engine": "beacon-static-audit@23+ruleset.bde99ddc0571",
+  "engine": "beacon-static-audit@24+ruleset.bde99ddc0571",
   "built": "2027-01-01",
   "sites": [
     {

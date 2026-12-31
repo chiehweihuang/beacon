@@ -86,7 +86,7 @@ const SEV_REPEAT_CAP = 3;
 // => identical machine layer". Bump DETECTOR_VERSION when detection/scoring LOGIC changes;
 // the ruleset hash auto-changes when the scoring CONTRACT (weights/matrix/formula) changes.
 // External engine provenance is carried separately in audit.axe / audit.tier2.
-const DETECTOR_VERSION = 'beacon-static-audit@23';
+const DETECTOR_VERSION = 'beacon-static-audit@24';
 
 // A category with 1-2 total machine checks is a coin-flip denominator (a single fail
 // reads identically to a six-check 100) — too thin to trust alone, but no longer a reason
@@ -264,12 +264,12 @@ const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'i
 // VALUE (style="overflow: hidden overlay;", class="btn hidden md:block") as the boolean
 // hidden ATTRIBUTE, opening a phantom hidden range to EOF that blacks out whole documents
 // (2026-08 hunt round 2, id 100594 / youku). parseStartTag tokenizes by attribute NAME.
-function isHiddenAttrs(attrs) {
+function isHiddenAttrs(attrs, includeStyle = true) {
   const parsed = parseStartTag(`<x ${attrs}>`);
   if (parsed.has('hidden')) return true;
   if ((parsed.get('aria-hidden') || '').toLowerCase() === 'true') return true;
   // Property names only: `backface-visibility:hidden` (card-flip faces) is not `visibility:hidden`.
-  return /(?<![\w-])display\s*:\s*none|(?<![\w-])visibility\s*:\s*hidden/i.test(parsed.get('style') || '');
+  return includeStyle && /(?<![\w-])display\s*:\s*none|(?<![\w-])visibility\s*:\s*hidden/i.test(parsed.get('style') || '');
 }
 
 // `some range in ranges contains i`, the predicate every detector runs once per match. A
@@ -302,7 +302,7 @@ function upToLastGt(text) {
 // `maskedRanges` (script/style bodies + HTML comments; see scanFile) hides tag tokens
 // that are not real elements — a JS string or a comment containing tag-shaped text must
 // not open/close a range. Defaults to none so other callers/tests are unaffected.
-function computeHiddenRanges(text, maskedRanges = []) {
+function computeHiddenRanges(text, maskedRanges = [], includeStyle = true) {
   const inMasked = makeRangeTest(maskedRanges);
   const ranges = [];
   const stack = []; // open non-void elements: { tag, hidden }
@@ -333,7 +333,7 @@ function computeHiddenRanges(text, maskedRanges = []) {
       }
       continue;
     }
-    const hidden = isHiddenAttrs(attrs);
+    const hidden = isHiddenAttrs(attrs, includeStyle);
     if (VOID_TAGS.has(tag) || attrs.endsWith('/')) {
       // a hidden void/self-closing element hides only itself
       if (hidden && hiddenDepth === 0) ranges.push([m.index, m.index + full.length]);
@@ -948,7 +948,8 @@ function scanFile(file, root, stats, findings) {
     // The page structure (page-model.mjs). Rules below that read `page` see real elements only;
     // the ones still matching text use the masked/hidden ranges above.
     const isHtml = /\.html?$/.test(file);
-    const page = parsePage(text, { components: !/^html?$/.test(ext) });
+    const components = !/^html?$/.test(ext);
+    const page = parsePage(text, { components });
     stats._hiddenByCss = (stats._hiddenByCss || 0) + page.hiddenByCss;
     stylesUnread = page.stylesUnread;
     // Said once per file, so the limit shows even when nothing else is found in it.
@@ -1249,11 +1250,24 @@ function scanFile(file, root, stats, findings) {
 
     // An <li> whose parent is not ul/ol/menu (axe listitem). A parent that is a custom element,
     // a capitalised component, inside a <template>, or carries any role is not judged.
+    let hiddenByAttribute;
     for (const el of page.elements) {
       const { parent } = el;
-      if (el.tag !== 'li' || !parent || (parent.implied && !parent.written && !page.html) || !visible(el.index)) continue; // a partial's own <li> has no written parent
+      if (el.tag !== 'li' || !parent || (parent.implied && !parent.written && !page.html) || inMasked(el.index)) continue; // a partial's own <li> has no written parent
       if (/^(?:ul|ol|menu|dir)$/.test(parent.tag) || htmlTokens(parent.attrs.get('role')).length
         || parent.rawTag.includes('-') || /^[A-Z]/.test(parent.rawTag) || parent.inTemplate) continue;
+      // The page model resolves CSS on the actual tags. A stray quote can lend a child's style to its parent in the raw scan.
+      if (!components && (el.byCss || el.invisible)) {
+        // The page already counts items with button or link roles in hiddenByCss.
+        if (!el.foreign && !/^(?:button|link)$/.test(roleOf(el))) stats._hiddenByCss++;
+        continue;
+      }
+      if (inHidden(el.index)) {
+        if (components || el.hidden || el.unsureIn || stylesUnread) continue;
+        // Only a style may be overruled here. Keep hidden and aria-hidden, including nested ranges.
+        hiddenByAttribute ??= makeRangeTest(computeHiddenRanges(text, masked, false));
+        if (hiddenByAttribute(el.index)) continue;
+      }
       addFinding(findings, stats, {
         key: 'list-item-orphan',
         category: 'screenreader',
