@@ -130,8 +130,10 @@ for (const [name, raw] of pages) {
   T.gained += !exact(d.base) && exact(d.head);
   if (exact(d.base) && !exact(d.head)) { T.lost++; lostPages.push(name); }
 }
-done = true; chrome.kill();
-rmSync(tmp, { recursive: true, force: true });
+done = true;
+// Wait for the browser to go before removing its profile, and never let cleanup decide the result.
+await new Promise((r) => { chrome.once('exit', r); chrome.kill(); setTimeout(r, 10000); });
+try { rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { console.error('could not remove the temporary directory'); }
 if (T.pages !== T.scored + T.aside + T.unverified) fail('page counts do not add up');
 
 const rev = (root) => spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || 'unknown';

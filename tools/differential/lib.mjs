@@ -14,25 +14,27 @@ export function readScan(proc, text, lineCount, file = 'page.html') {
   if (!Array.isArray(findings)) return { ok: false, why: 'shape' };
   // The report must be about this one file and must be whole: one file scanned, as many findings as it says.
   if (doc.summary?.total_findings !== findings.length) return { ok: false, why: 'count' };
-  if (!(doc.metadata?.audit_methods || []).some((m) => /^Static scan of 1 UI-like file\(s\)/.test(m))) return { ok: false, why: 'files' };
+  const scans = Array.isArray(doc.metadata?.audit_methods) ? doc.metadata.audit_methods.filter((m) => typeof m === 'string' && /^Static scan of \d+ UI-like file/.test(m)) : [];
+  if (scans.length !== 1 || !scans[0].startsWith('Static scan of 1 UI-like file(s)')) return { ok: false, why: 'files' };
   const out = { ok: true, aside: false, [RULES[0]]: [], [RULES[1]]: [] };
   for (const f of findings) {
     if (!f || typeof f.key !== 'string') return { ok: false, why: 'shape' };
     if (!RULES.includes(f.key)) continue;
     // Validate first, sort after: a finding that is not a well-formed verdict on this file is a broken report,
     // never a reason to set the page aside.
-    if (VERDICTS[f.check] !== f.action) return { ok: false, why: 'verdict' };
-    const more = f.more_count ?? 0;
-    if (!Number.isInteger(more) || more < 0) return { ok: false, why: 'shape' };
-    const loc = String(f.location ?? '');
+    const fails = f.check === 'fail' && f.action === 'direct-fix';
+    if (!fails && !(f.check === 'review' && f.action === 'human-verify')) return { ok: false, why: 'verdict' };
+    const more = f.more_count === undefined ? 0 : f.more_count; // only an absent count means none
+    if (!Number.isSafeInteger(more) || more < 0) return { ok: false, why: 'shape' };
+    if (typeof f.location !== 'string') return { ok: false, why: 'location' };
+    const loc = f.location;
     const line = loc.startsWith(`${file}:`) && /^[1-9]\d*$/.test(loc.slice(file.length + 1)) ? Number(loc.slice(file.length + 1)) : NaN;
     if (!(line <= lineCount)) return { ok: false, why: 'location' };
     // A grouped finding names one line for several nodes and a review-level finding is not a verdict.
-    if (more || f.check !== 'fail') out.aside = true; else out[f.key].push(line);
+    if (more || !fails) out.aside = true; else out[f.key].push(line);
   }
   return out;
 }
-const VERDICTS = { fail: 'direct-fix', review: 'human-verify' };
 
 // backendNodeId -> marker index, from a DOM.getDocument tree. Attribute lists alternate name, value, so only
 // even positions are names. Throws when a marker is malformed, out of range or used twice.

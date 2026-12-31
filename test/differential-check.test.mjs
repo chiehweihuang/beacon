@@ -31,6 +31,17 @@ test('a report about another file, an incomplete report or an invalid verdict is
   assert.equal(scan([f(B, 2, { action: 'human-verify' })]).why, 'verdict');
   assert.equal(scan([f(B, 99, { more_count: 3 })]).why, 'location');
   assert.equal(scan([review(L, 99)]).why, 'location');
+  for (const key of [B, L]) {
+    assert.equal(scan([{ key, location: 'page.html:2' }]).why, 'verdict', 'no check and no action');
+    assert.equal(scan([f(key, 2, { check: ['fail'] })]).why, 'verdict');
+    assert.equal(scan([{ key, check: 'maybe', location: 'page.html:2' }]).why, 'verdict');
+    assert.equal(scan([f(key, 2, { location: ['page.html:2'] })]).why, 'location');
+    assert.equal(scan([f(key, 2, { more_count: null })]).why, 'shape');
+    assert.equal(scan([f(key, 2, { more_count: 2 ** 60 })]).why, 'shape');
+  }
+  const two = { metadata: { audit_methods: ['Static scan of 1 UI-like file(s)', 'Static scan of 3 UI-like file(s)'] } };
+  assert.equal(readScan(ok, report([], two), 10).why, 'files');
+  assert.equal(readScan(ok, report([], { metadata: { audit_methods: [['Static scan of 1 UI-like file(s)']] } }), 10).why, 'files');
 });
 
 test('a good run gives per-rule line bags and keeps duplicates', () => {
