@@ -78,6 +78,11 @@ function maskExpressions(text) {
 // ---- same-file CSS: display, visibility and ::before/::after content ------------------
 
 const SCREEN = /^(?:(?:only\s+)?(?:all|screen))?$/i;
+function widthQuery(query) {
+  if (query.length > 160) return false;
+  const terms = query.replace(/^(?:only\s+)?(?:all|screen)\s+and\s+/i, '').split(/\s+and\s+/i);
+  return terms.length <= 2 && terms.every((s) => /^\(\s*(?:min|max)-width\s*:\s*(?:\d*\.)?\d+(?:px|em|rem)\s*\)$/i.test(s));
+}
 const mediaState = (query) => {
   const parts = query.split(',').map((q) => q.trim());
   if (parts.some((q) => SCREEN.test(q) || /^not\s+print$/i.test(q))) return 'on';
@@ -222,6 +227,10 @@ function splitSelectors(prelude) {
   return [...parts, prelude.slice(start)];
 }
 
+// Only a simple class on a span and a complete display declaration can prove a swap.
+const CAPTION_SELECTOR = new RegExp(String.raw`^(?:button${SPACE}*>${SPACE}*)?(?:span)?\.[a-z_][\w-]*$`, 'i');
+const REVEAL = new RegExp(`^${SPACE}*display${SPACE}*:${SPACE}*(?:inline|block|inline-block)${SPACE}*(?:!${SPACE}*important${SPACE}*)?$`, 'i');
+
 // Appends the hiding-related rules of one stylesheet to `rules`, in source order.
 function readStylesheet(css, state, rules) {
   const token = /[{};"'\\]|\/\*|\burl\((?!\s*["'])[^()"']*\)/gi; // an unquoted url() may hold `;`
@@ -229,7 +238,10 @@ function readStylesheet(css, state, rules) {
   let segment = '', from = 0;
   const declare = (frame) => {
     const d = frame.rule && frame.state !== 'off' && readDeclaration(segment);
-    if (d) rules.push({ prelude: frame.rule, state: frame.state, layered: frame.layered, block: frame, ...d });
+    if (d) {
+      if (frame.width && d.prop === 'display' && REVEAL.test(segment)) d.reveal = (frame.caption ??= CAPTION_SELECTOR.test(frame.rule));
+      rules.push({ prelude: frame.rule, state: frame.state, layered: frame.layered, block: frame, ...d });
+    }
   };
   for (let m = token.exec(css); m; m = token.exec(css)) {
     const frame = stack[stack.length - 1];
@@ -257,9 +269,12 @@ function readStylesheet(css, state, rules) {
       const { rule, state, layered } = frame;
       if (!prelude || /^[};]/.test(prelude)) stack.push({ rule: null, state: 'off', layered });
       // Inside another rule a selector is relative to it. That link is not followed, so the rule may only show.
-      else if (prelude[0] !== '@') stack.push({ rule: prelude, state: rule ? weaker(state, 'maybe') : state, layered });
-      else if (/^@media\b/i.test(prelude)) stack.push({ rule, state: weaker(state, mediaState(prelude.slice(6).trim())), layered });
-      else if (/^@layer\b/i.test(prelude)) stack.push({ rule, state, layered: true });
+      else if (prelude[0] !== '@') stack.push({ rule: prelude, state: rule ? weaker(state, 'maybe') : state, layered, width: !rule && frame.width });
+      else if (/^@media\b/i.test(prelude)) {
+        const query = prelude.slice(6).trim();
+        // A shared identity lets two captions switch in the same block without guessing interval coverage.
+        stack.push({ rule, state: weaker(state, mediaState(query)), layered, width: !rule && state === 'on' && widthQuery(query) && Symbol() });
+      } else if (/^@layer\b/i.test(prelude)) stack.push({ rule, state, layered: true });
       else stack.push({ rule, state: /^@(?:supports|container|scope)\b/i.test(prelude) ? weaker(state, 'maybe') : 'off', layered });
     } else {
       declare(frame);
@@ -320,6 +335,9 @@ function buildCascade(sheets, lim) {
     if (state !== 'off') readStylesheet(css, state, rules);
   }
   const index = new Map(); // '#id' | '.class' | 'tag' | '*' -> selectors whose last compound needs it
+  // A skipped hide can defeat a replacement label. Save only its lookup key.
+  // When the shared cap fills, stop clearing reviews, without dropping other rules.
+  const uncertain = new Set();
   const parsed = new Map(); // prelude -> its selectors; a list the browser may drop is loose as a whole
   const selectorsOf = (prelude) => {
     if (!parsed.has(prelude)) {
@@ -337,17 +355,20 @@ function buildCascade(sheets, lim) {
       // among layered rules showing wins; order them when real pages hide much content in layers.
       const shows = !isContent && !HIDES.test(declaration.value);
       const state = selector.loose || (layered && shows) ? 'maybe' : declaration.state;
-      // A rule that may hide an element is left out: the element is judged. shortcut: the element's
-      // text then still counts as a name, even where the rule hides it. Calling that unsure gave
-      // 170 reviews on 270 real pages for one real problem.
-      if (state === 'maybe' && !isContent && !shows && (!selector.pseudo || selector.loading)) continue;
+      // Keep a width-dependent display:none only as name evidence. It never hides the element.
+      const width = !layered && !selector.loose && !selector.pseudo && declaration.prop === 'display' && block.width;
+      const widthHide = declaration.value === 'none' && width;
       const weight = !layered ? selector.weight : shows && declaration.important ? LAYER_IMPORTANT : -0.5;
       const { id, classes, tag, attrs } = selector.compounds[selector.compounds.length - 1];
       if (isContent && selector.loose && id === null && !classes.length && !tag && !attrs.length) continue; // nothing ties it to an element
       const key = id !== null ? `#${id}` : classes.length ? `.${classes[0]}` : tag || '*';
+      if (state === 'maybe' && !isContent && !shows && (!selector.pseudo || selector.loading) && !widthHide) {
+        if (lim.doubts < MAX_CASCADE_ENTRIES && !uncertain.has(key)) { uncertain.add(key); lim.doubts++; }
+        continue;
+      }
       if (lim.order >= MAX_CASCADE_ENTRIES) return TOO_LARGE; // counted where an entry is really stored
       if (!index.has(key)) index.set(key, []);
-      index.get(key).push({ ...declaration, ...selector, state, weight, order: lim.order++ });
+      index.get(key).push({ ...declaration, ...selector, state, weight, widthHide, reveal: declaration.reveal && width, order: lim.order++ });
     }
   }
   const fits = (el, c) => {
@@ -373,11 +394,15 @@ function buildCascade(sheets, lim) {
   if (index.size === 0) return null;
   const match = (el) => {
     const found = [];
+    // shortcut: expand beyond direct button text when other controls reproduce this loss.
+    const caption = el.text && !el.foreign && el.parent?.tag === 'button' && !el.parent.foreign && !el.parent.attrs.has('role');
     const id = el.attrs.get('id');
     for (const key of [id && `#${id}`, ...[...classesOf(el)].map((k) => `.${k}`), el.tag, '*']) {
+      if (caption && (lim.doubts >= MAX_CASCADE_ENTRIES || uncertain.has(key))) found.uncertain = true;
       for (const rule of (key && index.get(key)) || []) {
         const last = rule.compounds.length - 1;
-        if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) {
+        if (rule.widthHide && !caption) lim.budget--;
+        else if (fits(el, rule.compounds[last]) && contextFits(el, rule, last)) {
           found.push(rule);
           lim.budget -= 4; // a match is sorted and applied, which a miss is not
           if (++lim.matched > MAX_MATCHED) lim.budget = 0;
@@ -424,23 +449,42 @@ function kindOf(el, name) {
 
 function resolveHiding(el, cascade, hiddenAttribute) {
   const boxes = { '': box(), before: box(), after: box() };
+  let widthHide = -2, hideAt, revealAt, ambiguous = false;
   if (hiddenAttribute) boxes[''].display.value = 'none';
   const apply = (d, base, target) => {
     const weight = base + (d.important && base > -1 && base < LAYER_IMPORTANT ? IMPORTANT : 0);
+    if (d.widthHide) {
+      // More than one hiding condition cannot be covered by a single switch.
+      if (hideAt && hideAt !== d.widthHide) ambiguous = true;
+      hideAt = d.widthHide;
+      widthHide = Math.max(widthHide, weight);
+      return;
+    }
+    if (target === boxes['']) {
+      if (d.reveal && !revealAt && weight >= target.display.weight) revealAt = d.reveal;
+      else if (d.prop !== 'display' || d.state === 'maybe' || d.value !== 'none' || revealAt) ambiguous = true;
+      if (d.prop === 'display' && d.state !== 'maybe' && weight >= widthHide) widthHide = -2;
+    }
     const best = target[d.prop];
     const value = !Array.isArray(d.value) ? d.value : d.value.some((name) => kindOf(el, name) === WORDS) ? WORDS : d.value.some((name) => kindOf(el, name) === ICON) ? ICON : NOTHING;
     if (d.state !== 'maybe') { if (weight >= best.weight) Object.assign(best, { weight, value }); } else if (d.prop === 'content' ? value === NOTHING : HIDES.test(value)) best.hid = Math.max(best.hid, weight);
     else if (d.prop === 'content') target.maybeText = true;
     else best.shown = Math.max(best.shown, weight);
   };
-  if (cascade) for (const rule of cascade(el)) apply(rule, rule.weight, boxes[rule.pseudo]);
+  const matches = cascade && cascade(el);
+  if (matches) for (const rule of matches) apply(rule, rule.weight, boxes[rule.pseudo]);
   const style = el.attrs.get('style');
   if (style) for (const source of style.split(';')) { const d = readDeclaration(source); if (d && d.prop !== 'content') apply(d, INLINE, boxes['']); }
   const own = boxes[''];
+  // Only the simple two-state case can clear a review. Unread or conflicting
+  // rules on either caption leave the width warning in place.
+  const canSwap = !ambiguous && !matches?.uncertain;
   return {
     generated: [boxes.before, boxes.after].map(generatedBy),
     gone: isGone(own),
     unsure: isUnsure(own),
+    conditionalText: widthHide >= own.display.weight && (canSwap && !revealAt && !own.display.value ? hideAt : true),
+    replacement: canSwap && !hideAt && own.display.value === 'none' && revealAt,
     byCss: isGone(own) && own.display.weight > -1,
     visibility: visibilityOf(own),
   };
@@ -755,7 +799,7 @@ const isJudgedKind = (el) => (/^(?:button|textarea|select|img|iframe|ul|ol)$/.te
 function scopedCascade(css, nodeCount) {
   const byRoot = new Map();
   for (const sheet of css) { if (!byRoot.has(sheet.root)) byRoot.set(sheet.root, []); byRoot.get(sheet.root).push(sheet); }
-  const lim = { order: 0, pairs: 0, matched: 0, budget: MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE };
+  const lim = { order: 0, pairs: 0, matched: 0, doubts: 0, budget: MATCH_STEPS_BASE + nodeCount * MATCH_STEPS_PER_NODE };
   const built = new Map();
   for (const [root, list] of byRoot) {
     const one = buildCascade(list, lim);
@@ -800,6 +844,12 @@ function resolveAll(nodes, cascade, unread, isSet, components) {
     el.invisible = own.visibility && own.visibility !== 'inherit' ? isHiddenValue(own.visibility) : !!up && up.invisible;
     el.byCss = own.byCss || (!!up && up.byCss);
     el.hidden = el.gone || el.invisible;
+    el.conditionalText = own.conditionalText;
+    // shortcut: only a sibling span with literal text can take over. Extend with evidence for other sources.
+    if (own.replacement && el.tag === 'span' && el.parent?.tag === 'button' && !el.foreign && !el.inert && !el.hidden
+      && el.text > el.dynText && !el.attrs.has('hidden') && !el.attrs.has('role') && !el.attrs.has('aria-labelledby') && !el.attrs.has('aria-label')) {
+      el.parent.replacement = own.replacement;
+    }
     el.unsure = own.unsure || (components && ['hidden', 'inert'].some((name) => el.attrs.has(name) && !isSet(el, name)));
     el.unsureIn = el.unsure ? el : up && up.unsureIn;
     if (VOID.has(el.tag) || RAW.has(el.tag) || el.tag === 'select' || el.foreign) continue;
@@ -868,6 +918,10 @@ const NO_ROLE_TAGS = new Set(words('a b bdi bdo big center cite code data del df
 const labelSources = (el) => (hasValue(el, 'aria-label') ? 1 : 0) + (hasValue(el, 'title') ? 1 : 0);
 const stopsName = (el) => el.tag !== 'img' && (roleOf(el) ? NAME_STOP_ROLES.has(roleOf(el)) : NAME_STOP_TAGS.has(el.tag));
 function givesParent(el, referenced) {
+  // Two captions may alternate across widths. Only question a sole source, keeping plain for review.
+  if (el.conditionalText && el.parent.plain === 1) {
+    if (el.tag !== 'span' || el.text <= el.dynText || el.conditionalText !== el.parent.replacement) return 0;
+  }
   if (el.foreign) return el.parent.tag === 'svg' && el.parent.foreign && el.tag !== 'title' ? 0 : el.names;
   const role = roleOf(el);
   if (stopsName(el)) return labelSources(el) + (referenced(el) ? 1 : 0);

@@ -997,6 +997,23 @@ test('input buttons: missing names reach the button rule once, with their actual
   check('input-label-missing', [[0, three]], inBody);
 });
 
+test('input buttons: an empty reset value removes the default name, an absent value keeps it', () => {
+  const got = auditOf('', "<input type=reset>\n<input type=reset value=''>\n<input type=reset value='Clear'>");
+  const selected = got.findings.filter(f => f.key === 'button-name-missing');
+  assert.deepEqual(selected.map(f => [f.location, f.check, f.action]), [['a.html:2', 'fail', 'direct-fix']]);
+  assert.equal(got.keyboard.pass, 0);
+  check('button-name-missing', [
+    [1, '<input type=RESET value="  ">'], [1, '<input type=reset value>'],
+    [0, '<input type=reset value="" aria-label="Clear">'],
+    [0, '<span id="n" hidden>Clear</span><input type=reset value="" aria-labelledby="n">'],
+    [0, '<label for=b>Clear</label><input id=b type=reset value="">'],
+    [0, '<input type=reset value="" hidden><input type=reset value="" aria-hidden="true">'],
+    [0, '<style>.off{display:none}</style><input class="off" type=reset value="">'],
+  ], inBody);
+  assert.deepEqual(auditOf('', '<input type=reset value="" title="Clear">').button, ['review']);
+  check('input-label-missing', [[0, '<input type=reset value="">']], inBody);
+});
+
 test('input buttons: uncertain names do not yield a failure or a pass', () => {
   for (const markup of ['<input type=button value="&#xe001;">', '<input type=button title="Go" value="">', '<label for=b></label><input id=b type=button value="Go">']) {
     const got = auditOf('', markup);
@@ -1042,6 +1059,77 @@ test('orphan items: inline styles stop at the real tag and descendants can resto
     [0, '<div aria-hidden="true"><li style="visibility:visible">Tea</li></div>'],
     [0, '<div hidden><li style="visibility:visible">Tea</li></div>'],
   ], inBody);
+});
+
+test('responsive names: text that disappears at narrow widths is a review, not a pass', () => {
+  const css = '@media(max-width:56rem){.tool .caption{display:none}}';
+  const inner = '<span class="caption">Open</span>';
+  const page = (content, more = '') => '<style>' + css + more + '</style><button class="tool">' + content + '</button>';
+  const got = auditOf(css, '<button class="tool">' + inner + '</button>');
+  assert.deepEqual(got.button, ['review']);
+  assert.equal(got.keyboard.pass, 0);
+  assert.equal(got.findings.find(f => f.key === 'button-name-missing').action, 'human-verify');
+  check('button-name-missing', [
+    [0, page('Menu' + inner)], [0, page(inner, '.tool .caption{display:inline}')],
+    [0, page('<span class="caption" style="display:inline">Open</span>')],
+    [0, '<style>' + css + '</style><button class="tool" aria-label="Menu">' + inner + '</button>'],
+    [0, '<style>' + css + '</style><button>' + inner + '</button>'],
+    [0, page('<span>Open</span>', '@media print{span{display:none}}')],
+    [0, page('<span>Open</span>', '@media(max-width:900px){span:hover{display:none}}')],
+    [0, page('<span>Open</span>', '@media(max-width:900px){button{display:none}}')],
+  ], inBody);
+  check('button-name-missing', [[1, page('')], [1, page(inner, '.caption{display:none}')]], { ...inBody, as: 'fail' });
+  check('link-name-missing', [[0, '<style>' + css + '</style><button role="link" class="tool">' + inner + '</button>']], inBody);
+});
+
+test('responsive names: a grouped selector in a width interval can hide a button label', () => {
+  const css = '@media (min-width:500px) and (max-width:900px){#bar .tool button label, .unused{display:none}}';
+  const got = auditOf(css, '<div id="bar"><div class="tool">\n<button><label>Open</label></button></div></div>');
+  assert.deepEqual(got.button, ['review']);
+  assert.equal(got.keyboard.pass, 0);
+  assert.equal(got.findings.find(f => f.key === 'button-name-missing').location, 'a.html:2');
+});
+
+test('responsive names: switching between a short and a long caption keeps the button named', () => {
+  const css = '@media(max-width:599px){.long{display:none}}@media(min-width:600px){.short{display:none}}';
+  const got = auditOf(css, '<button><span class="short">Open</span><span class="long">Open file</span></button>');
+  assert.deepEqual(got.button, []);
+  assert.equal(got.keyboard.pass, 1);
+});
+
+test('responsive names: the same width rule swaps a hidden caption in as the other leaves', () => {
+  const button = '<button><span class=s>Go</span><span class=l>Go now</span></button>';
+  const swap = '@media (min-width:900px){.s{display:none}.l{display:inline}}';
+  const css = '.l{display:none}' + swap;
+  const got = auditOf(css, button);
+  assert.deepEqual(got.button, []);
+  assert.equal(got.keyboard.pass, 1);
+  const reversed = '<button><span class=l>Go now</span><span class=s>Go</span></button>';
+  assert.equal(auditOf(css, reversed).keyboard.pass, 1);
+});
+
+test('responsive names: a second caption that may still be hidden cannot clear a review', () => {
+  const swap = '@media (min-width:900px){.s{display:none}.l{display:inline}}';
+  const css = '.l{display:none}' + swap;
+  const page = (rules, attrs = '', text = 'Go now') =>
+    '<style>' + rules + '</style><button><span class=s>Go</span><span class=l ' + attrs + '>' + text + '</span></button>';
+  check('button-name-missing', [
+    [1, page('.l{display:none}@media(min-width:900px){.s{display:none}}@media(min-width:950px){.l{display:inline}}')],
+    [1, page(css + '@media(max-width:600px){.s{display:none}}')],
+    [1, page(css + '.s:not(.other){display:none}')],
+    [1, page(css + '@media(max-width:600px){.s{visibility:hidden}}')],
+    [1, page(css + '@media(max-width:600px){.s{display:var(--foo,none)}}')],
+    [1, page(css + '@media(min-width:950px){.l{display:none}}')],
+    [1, page(css + '@media(min-width:900px){.l{visibility:hidden}}')],
+    [1, page(css + '.l{visibility:hidden}@media(min-width:1100px){.l{visibility:visible}}')],
+    [1, page(css + '@supports (display:grid){.l{display:none}}')],
+    [1, page(css + '.l:not(.other){display:none}')],
+    [1, page(css.replace('.l{display:inline}', '.l,.1bad{display:inline}'))],
+    [1, page(css + '@media(min-width:900px){.l{display:var(--closed,none)}}')],
+    [1, page(css.replace('inline', 'inline bogus'))], [1, page(css, 'inert')],
+    [1, page('.l{display:none!important}' + swap)], [1, page(swap + '.l{display:none}')],
+    [1, page(css, 'aria-hidden=true')], [1, page(css, '', '')],
+  ], { ...inBody, as: 'review' });
 });
 
 test('repeated declarations in one rule are read in full, whatever their number', () => {
